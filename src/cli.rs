@@ -1,6 +1,6 @@
 //! The `fdt` command tree and its dispatch.
 
-use crate::commands::{self, db, deploy, env, misc, org, project, service, session};
+use crate::commands::{self, backups, db, deploy, domains, env, misc, org, project, service, session};
 use crate::context::Ctx;
 use crate::failure;
 use crate::ui;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[command(
     name = "fdt",
     version = crate::VERSION,
-    about = "La infraestructura de tu organización en Foundathyon desde la terminal: proyectos, servicios, deploys, variables y bases de datos",
+    about = "La infraestructura de tu organización en Foundathyon desde la terminal: proyectos, servicios, deploys, variables, dominios y bases de datos",
     after_help = "Árbol de comandos:\n\
 \x20\x20sesión     login [--token|--with-token] [--no-browser] · logout · whoami · token create|list|revoke\n\
 \x20\x20contexto   use <org> · link [-p] [-s] · unlink · context · status [-p] · doctor\n\
@@ -24,8 +24,10 @@ use std::path::PathBuf;
 \x20\x20deploys    deploy [--rebuild] [--wait --timeout] · redeploy [--wait] · rollback --tag|--digest|--to [--wait]\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20deploys [<id>] [--job] · logs [--tail --since --until]\n\
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
-\x20\x20db         list · show · create [--engine --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
-\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · link · unlink · connect\n\
+\x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
+\x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · link · unlink · connect · trash · undelete\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20backups list · create [--wait] · restore --confirm [--wait] · delete --confirm · policy\n\
 \x20\x20otros      api <MÉTODO> <ruta> · completions <shell> · skills [list|add|remove|update] · update [--check]\n\
 \x20\x20Las mutaciones aceptan --dry-run. Nada imprime una contraseña o un token sin --reveal. Detalle: fdt <comando> --help.\n\n\
 Primeros pasos: fdt login · fdt use <org> · fdt link · fdt status\n\
@@ -241,10 +243,16 @@ pub enum Command {
         #[command(subcommand)]
         command: EnvCommand,
     },
-    /// Bases de datos (Postgres, MongoDB).
+    /// Bases de datos (Postgres, MongoDB), sus backups y la papelera.
     Db {
         #[command(subcommand)]
         command: DbCommand,
+    },
+    /// Dominios propios (acme.com, app.acme.com) con rutas por path hacia los servicios.
+    #[command(after_help = "Leer vale con cualquier token; añadir, cambiar rutas, comprobar y quitar piden nivel admin.\nUn token limitado a proyectos no los ve (cli.token_scope): son de la organización.\nCupo del plan: Free 0, Starter 1, Pro 5, Enterprise sin límite (fdt domains list lo muestra).\n\nEjemplos:\n  fdt domains add app.acme.com -s web                      # todo a un servicio\n  fdt domains add acme.com --route /=web --route /api=api --strip-prefix /api\n  fdt domains show acme.com                                # registros DNS que hay que crear y su estado\n  fdt domains verify acme.com --wait --timeout 30m\n  fdt domains routes set acme.com --route /=web-v2\n  fdt domains remove acme.com --confirm acme.com")]
+    Domains {
+        #[command(subcommand)]
+        command: DomainsCommand,
     },
     /// Llamada cruda y autenticada a la API, como `gh api`. {org}, {project} y {service} se reemplazan por el contexto.
     #[command(after_help = "Con un error HTTP stdout queda vacío: el error va por stderr (en JSON con --json o sin terminal), con el cuerpo de la respuesta en error.details.body.\n\nEjemplos:\n  fdt api GET /organizations/{org}/apps\n  fdt api PATCH /organizations/{org}/deploy/services/{service} --data '{\"name\":\"API\"}'\n  fdt api POST /organizations/{org}/projects --input body.json")]
@@ -681,6 +689,12 @@ pub enum DbCommand {
         project: Option<String>,
         #[arg(long)]
         if_not_exists: bool,
+        /// Backups programados desde el principio: cada cuánto (30m, 6h, 1d). Va con --backup-copies.
+        #[arg(long, value_parser = commands::parse_duration, value_name = "DURACIÓN", requires = "backup_copies")]
+        backups_every: Option<std::time::Duration>,
+        /// Con --backups-every: cuántas copias guardar (la más vieja se borra al llegar la siguiente).
+        #[arg(long, value_name = "N", requires = "backups_every", value_parser = clap::value_parser!(u32).range(1..))]
+        backup_copies: Option<u32>,
         /// Espera a que esté ready.
         #[arg(long)]
         wait: bool,
@@ -689,7 +703,8 @@ pub enum DbCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Borra una base. Exige --confirm <nombre exacto>, también con --dry-run.
+    /// Borra una base. Exige --confirm <nombre exacto>, también con --dry-run. Si la plataforma tiene
+    /// backups, antes saca un backup final y la base pasa 24 h por la papelera (fdt db trash, fdt db undelete).
     Delete {
         db: String,
         #[arg(long, value_name = "NOMBRE")]
@@ -714,8 +729,8 @@ pub enum DbCommand {
         #[arg(long)]
         reveal: bool,
     },
-    /// Cambia el usuario y/o la contraseña de una base Postgres. Las apps que la usan dejan de conectar
-    /// hasta que actualices su DATABASE_URL (fdt env set DATABASE_URL --from-db). Exige --confirm <nombre>,
+    /// Cambia el usuario y/o la contraseña de una base (Postgres o MongoDB). Las apps que la usan dejan de
+    /// conectar hasta que actualices su cadena (fdt env set DATABASE_URL --from-db). Exige --confirm <nombre>,
     /// también con --dry-run.
     SetCredentials {
         db: String,
@@ -751,6 +766,159 @@ pub enum DbCommand {
     },
     /// Abre psql o mongosh ya conectado (necesita acceso público y una terminal).
     Connect { db: String },
+    /// Backups de una base: listar, sacar uno, restaurar, borrar y programarlos.
+    #[command(after_help = "Listar vale con cualquier token; lo demás pide nivel admin. No hay descarga: los backups no salen de la plataforma.\n\nEjemplos:\n  fdt db backups list tienda-pg\n  fdt db backups create tienda-pg --wait\n  fdt db backups policy tienda-pg --enable --every 1d --copies 7\n  fdt db backups restore tienda-pg 3f2a --confirm tienda-pg --wait   # reemplaza los datos actuales\n  fdt db backups delete tienda-pg 3f2a --confirm <id completo>")]
+    Backups {
+        #[command(subcommand)]
+        command: BackupsCommand,
+    },
+    /// Bases borradas que siguen en la papelera (24 h) y si se pueden recuperar.
+    Trash,
+    /// Recupera una base de la papelera con el mismo host, usuario y contraseña (restaura su backup final).
+    Undelete {
+        /// Nombre o id de la base en la papelera (fdt db trash).
+        db: String,
+        /// Nombre nuevo, si otra base activa tomó el suyo (deploy.database_restore_name_taken).
+        #[arg(long)]
+        name: Option<String>,
+        /// Espera a que esté ready.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value = "30m", value_parser = commands::parse_duration, value_name = "DURACIÓN")]
+        timeout: std::time::Duration,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum BackupsCommand {
+    /// La programación (policy), los límites del plan y los backups, del más nuevo al más viejo.
+    List { db: String },
+    /// Saca un backup manual ahora (la base tiene que estar ready).
+    Create {
+        db: String,
+        /// Espera a que termine (succeeded); sale con 1 si falla y con 8 si se acaba --timeout.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value = "30m", value_parser = commands::parse_duration, value_name = "DURACIÓN")]
+        timeout: std::time::Duration,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Restaura un backup sobre la MISMA base: reemplaza todos sus datos actuales. Exige --confirm <nombre
+    /// de la base>, también con --dry-run. Si falla, la base vuelve a ready con sus datos intactos.
+    Restore {
+        db: String,
+        /// Id del backup, o cualquier prefijo que no sea ambiguo (fdt db backups list).
+        backup: String,
+        #[arg(long, value_name = "NOMBRE")]
+        confirm: Option<String>,
+        /// Espera a que la base vuelva a estar ready.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value = "30m", value_parser = commands::parse_duration, value_name = "DURACIÓN")]
+        timeout: std::time::Duration,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Borra un backup. Exige --confirm <id completo del backup>, también con --dry-run.
+    Delete {
+        db: String,
+        backup: String,
+        #[arg(long, value_name = "ID")]
+        confirm: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Sin flags muestra la programación; con ellos la cambia (al encender, el primer backup sale ya).
+    Policy {
+        db: String,
+        /// Enciende los backups programados (la primera vez, con --every y --copies).
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Los apaga (los backups que hay se quedan).
+        #[arg(long)]
+        disable: bool,
+        /// Cada cuánto (30m, 6h, 1d), sin bajar del mínimo del plan.
+        #[arg(long, value_parser = commands::parse_duration, value_name = "DURACIÓN")]
+        every: Option<std::time::Duration>,
+        /// Cuántas copias guardar (1 hasta el máximo del plan); al bajar, se borran las sobrantes ya.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        copies: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DomainsCommand {
+    /// Dominios de la organización con su estado y rutas, y el cupo del plan (used/limit).
+    List,
+    /// Un dominio: estado, motivo, rutas y los registros DNS que hay que crear (con su check).
+    Show {
+        /// Hostname o id.
+        domain: String,
+    },
+    /// Añade un dominio con sus rutas (de 1 a 10). Responde los registros DNS que hay que crear.
+    #[command(after_help = "Sin --route, todo el dominio va al servicio de -s (o al de .fdt.toml).\nUn subdominio pide un CNAME y la raíz un ALIAS/ANAME; los dos, un TXT _foundathyon.<dominio> de propiedad.\nNo hace falta tener Cloudflare; si el DNS está en Cloudflare, los registros van con la nube en gris (solo DNS).")]
+    Add {
+        /// El dominio completo, sin https:// ni rutas (app.acme.com o acme.com).
+        hostname: String,
+        /// Ruta PREFIJO=SERVICIO (se puede repetir): /=web, /api=api. Gana el prefijo más largo.
+        #[arg(long = "route", short = 'r', value_name = "PREFIJO=SERVICIO", conflicts_with = "service")]
+        routes: Vec<String>,
+        /// El servicio recibe la ruta sin este prefijo (/api/users → /users). Se puede repetir.
+        #[arg(long = "strip-prefix", value_name = "PREFIJO")]
+        strip: Vec<String>,
+        /// Todo el dominio (/) a este servicio, en vez de --route.
+        #[arg(long = "service", short = 's', value_name = "SERVICIO")]
+        service: Option<String>,
+        /// Si el dominio ya es de esta organización, lo devuelve en vez de fallar.
+        #[arg(long)]
+        if_not_exists: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Rutas de un dominio.
+    Routes {
+        #[command(subcommand)]
+        command: DomainRoutesCommand,
+    },
+    /// Comprueba el DNS y el certificado ahora («Comprobar ahora»; una vez cada 10 s). Un dominio failed
+    /// vuelve a empezar.
+    #[command(after_help = "Con --wait sigue el dominio hasta active (exit 0), failed (exit 1, con last_error) o --timeout (exit 8,\ncon los registros que faltan). El DNS puede tardar horas en propagarse: Core sigue comprobando solo.")]
+    Verify {
+        domain: String,
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value = "15m", value_parser = commands::parse_duration, value_name = "DURACIÓN")]
+        timeout: std::time::Duration,
+    },
+    /// Quita un dominio: deja de servir y el nombre queda libre. Exige --confirm <dominio>, también con --dry-run.
+    Remove {
+        domain: String,
+        #[arg(long, value_name = "DOMINIO")]
+        confirm: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DomainRoutesCommand {
+    /// Reemplaza TODAS las rutas del dominio por las de --route.
+    Set {
+        domain: String,
+        /// Ruta PREFIJO=SERVICIO (se puede repetir).
+        #[arg(long = "route", short = 'r', value_name = "PREFIJO=SERVICIO", required = true)]
+        routes: Vec<String>,
+        /// El servicio recibe la ruta sin este prefijo. Se puede repetir.
+        #[arg(long = "strip-prefix", value_name = "PREFIJO")]
+        strip: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -924,8 +1092,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Db { command } => match command {
             DbCommand::List { project: p } => db::list(&ctx, p).await,
             DbCommand::Show { db: d } => db::show(&ctx, d).await,
-            DbCommand::Create { name, engine, db_name, db_user, project: p, if_not_exists, wait, timeout, dry_run } => {
-                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, project: p, if_not_exists, wait, timeout, dry_run }).await
+            DbCommand::Create { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run } => {
+                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run }).await
             }
             DbCommand::Delete { db: d, confirm, dry_run } => db::delete(&ctx, d, confirm, dry_run).await,
             DbCommand::Url { db: d, reveal, public } => db::url(&ctx, d, public, reveal).await,
@@ -936,6 +1104,31 @@ pub async fn run(cli: Cli) -> Result<()> {
             DbCommand::Link { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, true).await,
             DbCommand::Unlink { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, false).await,
             DbCommand::Connect { db: d } => db::connect(&ctx, d).await,
+            DbCommand::Trash => backups::trash(&ctx).await,
+            DbCommand::Undelete { db: d, name, wait, timeout, dry_run } => backups::undelete(&ctx, d, name, wait, timeout, dry_run).await,
+            DbCommand::Backups { command } => match command {
+                BackupsCommand::List { db: d } => backups::list(&ctx, d).await,
+                BackupsCommand::Create { db: d, wait, timeout, dry_run } => backups::create(&ctx, d, wait, timeout, dry_run).await,
+                BackupsCommand::Restore { db: d, backup, confirm, wait, timeout, dry_run } => {
+                    backups::restore(&ctx, backups::RestoreArgs { db: d, backup, confirm, wait, timeout, dry_run }).await
+                }
+                BackupsCommand::Delete { db: d, backup, confirm, dry_run } => backups::delete(&ctx, d, backup, confirm, dry_run).await,
+                BackupsCommand::Policy { db: d, enable, disable, every, copies, dry_run } => {
+                    backups::policy(&ctx, backups::PolicyArgs { db: d, enable, disable, every, copies, dry_run }).await
+                }
+            },
+        },
+        Command::Domains { command } => match command {
+            DomainsCommand::List => domains::list(&ctx).await,
+            DomainsCommand::Show { domain } => domains::show(&ctx, domain).await,
+            DomainsCommand::Add { hostname, routes, strip, service: s, if_not_exists, dry_run } => {
+                domains::add(&ctx, domains::AddArgs { hostname, routes, strip, service: s, if_not_exists, dry_run }).await
+            }
+            DomainsCommand::Routes { command: DomainRoutesCommand::Set { domain, routes, strip, dry_run } } => {
+                domains::set_routes(&ctx, domain, routes, strip, dry_run).await
+            }
+            DomainsCommand::Verify { domain, wait, timeout } => domains::verify(&ctx, domain, wait, timeout).await,
+            DomainsCommand::Remove { domain, confirm, dry_run } => domains::remove(&ctx, domain, confirm, dry_run).await,
         },
         Command::Api { method, path, data, input, query } => misc::api(&ctx, method, path, data, input, query).await,
         Command::Completions { shell } => {
@@ -1008,5 +1201,26 @@ mod tests {
         assert!(parse(&["project", "rename", "tienda", "--description", "x"]).is_ok());
         assert!(parse(&["token", "create", "ci", "--output", "t"]).is_ok());
         assert!(parse(&["api", "GET", "/organizations/{org}/usage", "-q", "a=b"]).is_ok());
+    }
+
+    #[test]
+    fn accepts_the_domain_and_backup_commands() {
+        assert!(parse(&["domains", "add", "acme.com", "--route", "/=web", "-r", "/api=api", "--strip-prefix", "/api"]).is_ok());
+        assert!(parse(&["domains", "add", "app.acme.com", "-s", "web", "--dry-run"]).is_ok());
+        assert!(parse(&["domains", "add", "acme.com", "-s", "web", "--route", "/=web"]).is_err(), "-s or --route, not both");
+        assert!(parse(&["domains", "routes", "set", "acme.com"]).is_err(), "set needs a --route");
+        assert!(parse(&["domains", "routes", "set", "acme.com", "-r", "/=web"]).is_ok());
+        assert!(parse(&["domains", "verify", "acme.com", "--wait", "--timeout", "30m"]).is_ok());
+        assert!(parse(&["domains", "remove", "acme.com", "--confirm", "acme.com"]).is_ok());
+        assert!(parse(&["db", "create", "pg", "--backups-every", "1d", "--backup-copies", "7"]).is_ok());
+        assert!(parse(&["db", "create", "pg", "--backups-every", "1d"]).is_err(), "every needs copies");
+        assert!(parse(&["db", "create", "pg", "--backup-copies", "0", "--backups-every", "1d"]).is_err());
+        assert!(parse(&["db", "backups", "list", "pg"]).is_ok());
+        assert!(parse(&["db", "backups", "create", "pg", "--wait"]).is_ok());
+        assert!(parse(&["db", "backups", "restore", "pg", "3f2a", "--confirm", "pg", "--wait"]).is_ok());
+        assert!(parse(&["db", "backups", "policy", "pg", "--enable", "--disable"]).is_err());
+        assert!(parse(&["db", "backups", "policy", "pg", "--enable", "--every", "6h", "--copies", "3"]).is_ok());
+        assert!(parse(&["db", "trash"]).is_ok());
+        assert!(parse(&["db", "undelete", "pg", "--name", "pg2", "--wait"]).is_ok());
     }
 }

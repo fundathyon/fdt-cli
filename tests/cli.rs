@@ -2063,3 +2063,352 @@ async fn a_paused_service_is_called_out_in_show_and_status() {
     assert_eq!(status.code, 0, "{}", status.stderr);
     assert!(status.stderr.contains("fdt service resume api-acme"), "{}", status.stderr);
 }
+
+// ---------------------------------------------------------------- domains
+
+const DOMAIN: &str = "55555555-5555-5555-5555-555555555555";
+
+fn domain(status: &str, last_error: Value) -> Value {
+    json!({
+        "id": DOMAIN, "hostname": "acme.com", "apex": true, "status": status, "last_error": last_error,
+        "target": "acme-com-7f3k.edge.foundathyon.dev",
+        "checks": {"ownership": false, "traffic": false, "last_checked_at": null, "next_check_at": null},
+        "certificate": null,
+        "dns_records": [
+            {"purpose": "traffic", "type": "ALIAS", "name": "acme.com", "host_label": "@", "value": "acme-com-7f3k.edge.foundathyon.dev", "ok": false},
+            {"purpose": "ownership", "type": "TXT", "name": "_foundathyon.acme.com", "host_label": "_foundathyon", "value": "fd-verify=abc", "ok": true}
+        ],
+        "routes": [{"id": "r1", "path_prefix": "/", "service_id": SVC, "service_name": "API", "strip_prefix": false}],
+    })
+}
+
+async fn with_domains(env: &Env, domains: Value, limit: i64) {
+    let used = domains.as_array().map_or(0, Vec::len);
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains")))
+        .respond_with(ok(json!({"domains": domains, "limit": limit, "used": used})))
+        .mount(&env.server)
+        .await;
+}
+
+#[tokio::test]
+async fn domains_add_resolves_the_services_and_sends_the_routes() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    with_domains(&env, json!([]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains")))
+        .and(body_json(json!({"hostname": "acme.com", "routes": [
+            {"path_prefix": "/", "service_id": SVC, "strip_prefix": false},
+            {"path_prefix": "/api", "service_id": SVC, "strip_prefix": true}
+        ]})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "data": domain("pending_dns", Value::Null)})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+
+    let dry = env.run(&["domains", "add", "ACME.com.", "--route", "/=api", "-r", "/api=api", "--strip-prefix", "/api", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(dry.json()["body"]["hostname"], "acme.com");
+    assert_eq!(dry.json()["limit"], 5);
+
+    let added = env.run(&["domains", "add", "acme.com", "--route", "/=api", "-r", "/api=api", "--strip-prefix", "/api"]).await;
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let data = added.json();
+    assert_eq!(data["status"], "pending_dns");
+    assert_eq!(data["dns_records"][0]["type"], "ALIAS");
+    assert!(added.stderr.contains("fdt domains verify acme.com --wait"), "{}", added.stderr);
+
+    let bad = env.run(&["domains", "add", "https://acme.com", "-s", "api"]).await;
+    assert_eq!(bad.code, 2);
+    let strip = env.run(&["domains", "add", "acme.com", "--route", "/=api", "--strip-prefix", "/v1"]).await;
+    assert_eq!(strip.code, 2, "a --strip-prefix that is not a route");
+    let prefix = env.run(&["domains", "add", "acme.com", "--route", "/api/=api"]).await;
+    assert_eq!(prefix.code, 2, "trailing slash");
+    let missing = env.run(&["domains", "add", "acme.com", "--route", "/=nada"]).await;
+    assert_eq!(missing.code, 5, "unknown service");
+}
+
+#[tokio::test]
+async fn domains_add_without_quota_exits_6_before_sending() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    with_domains(&env, json!([]), 0).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains")))
+        .respond_with(ok(json!({})))
+        .expect(0)
+        .mount(&env.server)
+        .await;
+    for args in [&["domains", "add", "acme.com", "-s", "api"][..], &["domains", "add", "acme.com", "-s", "api", "--dry-run"][..]] {
+        let run = env.run(args).await;
+        assert_eq!(run.code, 6, "{}", run.stderr);
+        assert_eq!(run.error()["scope"], "quota.custom_domains_exceeded");
+        assert!(run.error()["message"].as_str().unwrap().contains("no están en el plan"));
+    }
+}
+
+#[tokio::test]
+async fn domains_taken_and_existing_ones_say_what_to_do() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    with_domains(&env, json!([domain("active", Value::Null)]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains")))
+        .respond_with(err(409, "deploy.domain_taken"))
+        .mount(&env.server)
+        .await;
+    let existing = env.run(&["domains", "add", "acme.com", "-s", "api"]).await;
+    assert_eq!(existing.code, 1);
+    assert!(existing.error()["hint"].as_str().unwrap().contains("--if-not-exists"));
+    let again = env.run(&["domains", "add", "acme.com", "-s", "api", "--if-not-exists"]).await;
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(again.json()["id"], DOMAIN);
+    let taken = env.run(&["domains", "add", "app.otra.com", "-s", "api"]).await;
+    assert_eq!(taken.code, 1);
+    assert_eq!(taken.error()["scope"], "deploy.domain_taken");
+    assert!(taken.error()["hint"].as_str().unwrap().contains("otra organización"), "{}", taken.stderr);
+}
+
+#[tokio::test]
+async fn domains_verify_waits_until_active_or_reports_the_reason() {
+    let env = Env::new().await.with_org().await;
+    with_domains(&env, json!([domain("pending_dns", Value::Null)]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}/verify")))
+        .respond_with(ok(domain("issuing", Value::Null)))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}")))
+        .respond_with(ok(domain("active", Value::Null)))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["domains", "verify", "acme.com", "--wait"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["status"], "active");
+
+    let failed = Env::new().await.with_org().await;
+    with_domains(&failed, json!([domain("failed", json!("dns_timeout"))]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}/verify")))
+        .respond_with(ok(domain("failed", json!("caa_blocks_letsencrypt"))))
+        .mount(&failed.server)
+        .await;
+    let run = failed.run(&["domains", "verify", DOMAIN, "--wait"]).await;
+    assert_eq!(run.code, 1);
+    assert_eq!(run.error()["details"]["last_error"], "caa_blocks_letsencrypt");
+    assert!(run.error()["message"].as_str().unwrap().contains("letsencrypt.org"));
+
+    let soon = Env::new().await.with_org().await;
+    with_domains(&soon, json!([domain("pending_dns", Value::Null)]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}/verify")))
+        .respond_with(err(429, "deploy.verify_too_soon"))
+        .mount(&soon.server)
+        .await;
+    let run = soon.run(&["domains", "verify", "acme.com"]).await;
+    assert_eq!(run.code, 1);
+    assert!(run.error()["hint"].as_str().unwrap().contains("10 s"));
+}
+
+#[tokio::test]
+async fn domains_verify_timeout_lists_the_missing_records() {
+    let env = Env::new().await.with_org().await;
+    with_domains(&env, json!([domain("pending_dns", Value::Null)]), 5).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}/verify")))
+        .respond_with(ok(domain("pending_dns", Value::Null)))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}")))
+        .respond_with(ok(domain("pending_dns", Value::Null)))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["domains", "verify", "acme.com", "--wait", "--timeout", "1s"]).await;
+    assert_eq!(run.code, 8, "{}", run.stderr);
+    let missing = run.error()["details"]["missing_records"].clone();
+    assert_eq!(missing.as_array().unwrap().len(), 1, "the TXT is ok, only the ALIAS is missing: {missing}");
+    assert!(missing[0].as_str().unwrap().starts_with("ALIAS acme.com"));
+}
+
+#[tokio::test]
+async fn domains_routes_set_and_remove() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    with_domains(&env, json!([domain("active", Value::Null)]), 5).await;
+    Mock::given(method("PUT"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}/routes")))
+        .and(body_json(json!({"routes": [{"path_prefix": "/", "service_id": SVC, "strip_prefix": false}]})))
+        .respond_with(ok(domain("active", Value::Null)))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains/{DOMAIN}")))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let set = env.run(&["domains", "routes", "set", "acme.com", "--route", "/=api"]).await;
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    let unconfirmed = env.run(&["domains", "remove", "acme.com"]).await;
+    assert_eq!(unconfirmed.code, 2);
+    assert_eq!(unconfirmed.error()["hint"], "--confirm acme.com");
+    let dry = env.run(&["domains", "remove", "acme.com", "--confirm", "acme.com", "--dry-run"]).await;
+    assert_eq!(dry.json()["method"], "DELETE");
+    let done = env.run(&["domains", "remove", "acme.com", "--confirm", "acme.com"]).await;
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(done.json()["deleted"], DOMAIN);
+    assert!(done.stderr.contains("registros DNS"), "{}", done.stderr);
+}
+
+#[tokio::test]
+async fn domains_through_a_gateway_without_the_routes_say_so() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/domains")))
+        .respond_with(ResponseTemplate::new(404).set_body_string("404 page not found"))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["domains", "list"]).await;
+    assert_eq!(run.code, 5);
+    assert!(run.error()["message"].as_str().unwrap().contains("gateway"), "{}", run.stderr);
+}
+
+// ---------------------------------------------------------------- backups
+
+const BACKUP: &str = "66666666-6666-6666-6666-666666666666";
+
+async fn with_db(env: &Env, status: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .respond_with(ok(json!({"databases": [{"id": DB, "name": "tienda-pg", "engine": "postgres", "status": status}],
+            "limit": 3, "used": 1, "engines": ["postgres", "mongo"]})))
+        .mount(&env.server)
+        .await;
+}
+
+fn backups_view(enabled: bool, status: &str) -> Value {
+    json!({
+        "available": true,
+        "policy": {"enabled": enabled, "interval_minutes": if enabled { 1440 } else { 0 }, "max_copies": if enabled { 7 } else { 0 }, "next_at": null},
+        "limits": {"min_interval_minutes": 60, "max_copies": 14},
+        "backups": [{"id": BACKUP, "kind": "manual", "status": status, "size_bytes": 2048, "engine": "postgres",
+            "engine_version": "16", "error_code": null, "created_by": "u1", "created_at": "2026-12-09T10:00:00Z", "finished_at": null}],
+    })
+}
+
+#[tokio::test]
+async fn db_backups_create_waits_until_it_succeeds() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    let backups = format!("/organizations/{ORG}/deploy/databases/{DB}/backups");
+    Mock::given(method("POST"))
+        .and(path(&backups))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "data": {"id": BACKUP, "kind": "manual", "status": "pending"}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&backups))
+        .respond_with(ok(backups_view(false, "succeeded")))
+        .mount(&env.server)
+        .await;
+    let list = env.run(&["db", "backups", "list", "tienda-pg"]).await;
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    assert_eq!(list.json()["backups"][0]["id"], BACKUP);
+    let run = env.run(&["db", "backups", "create", "tienda-pg", "--wait"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn db_backups_restore_needs_the_name_and_a_good_backup() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    let backups = format!("/organizations/{ORG}/deploy/databases/{DB}/backups");
+    Mock::given(method("GET")).and(path(&backups)).respond_with(ok(backups_view(true, "succeeded"))).mount(&env.server).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{backups}/{BACKUP}/restore")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "data": {"id": DB, "name": "tienda-pg", "status": "restoring"}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases/{DB}")))
+        .respond_with(ok(json!({"id": DB, "name": "tienda-pg", "status": "ready", "error_message": ""})))
+        .mount(&env.server)
+        .await;
+    let none = env.run(&["db", "backups", "restore", "tienda-pg", "666666"]).await;
+    assert_eq!(none.code, 2);
+    assert_eq!(none.error()["hint"], "--confirm tienda-pg");
+    assert!(none.stderr.contains("reemplaza TODOS los datos"), "{}", none.stderr);
+    let dry = env.run(&["db", "backups", "restore", "tienda-pg", "666666", "--confirm", "tienda-pg", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert!(dry.json()["path"].as_str().unwrap().ends_with("/restore"));
+    let run = env.run(&["db", "backups", "restore", "tienda-pg", "666666", "--confirm", "tienda-pg", "--wait"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["status"], "ready");
+
+    let failed = Env::new().await.with_org().await;
+    with_db(&failed, "ready").await;
+    Mock::given(method("GET")).and(path(&backups)).respond_with(ok(backups_view(true, "failed"))).mount(&failed.server).await;
+    let run = failed.run(&["db", "backups", "restore", "tienda-pg", BACKUP, "--confirm", "tienda-pg"]).await;
+    assert_eq!(run.code, 2, "a failed backup is refused before sending");
+}
+
+#[tokio::test]
+async fn db_backups_policy_shows_and_turns_on_with_both_values() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    let backups = format!("/organizations/{ORG}/deploy/databases/{DB}/backups");
+    Mock::given(method("GET")).and(path(&backups)).respond_with(ok(backups_view(false, "succeeded"))).mount(&env.server).await;
+    Mock::given(method("PUT"))
+        .and(path(format!("{backups}/policy")))
+        .and(body_json(json!({"enabled": true, "interval_minutes": 360, "max_copies": 3})))
+        .respond_with(ok(backups_view(true, "succeeded")))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let show = env.run(&["db", "backups", "policy", "tienda-pg"]).await;
+    assert_eq!(show.code, 0, "{}", show.stderr);
+    assert_eq!(show.json()["limits"]["max_copies"], 14);
+    let half = env.run(&["db", "backups", "policy", "tienda-pg", "--enable", "--every", "6h"]).await;
+    assert_eq!(half.code, 2, "the first time it needs --copies too");
+    let on = env.run(&["db", "backups", "policy", "tienda-pg", "--enable", "--every", "6h", "--copies", "3"]).await;
+    assert_eq!(on.code, 0, "{}", on.stderr);
+    assert_eq!(on.json()["policy"]["enabled"], true);
+}
+
+#[tokio::test]
+async fn db_create_with_backups_and_undelete_from_the_trash() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .and(body_json(json!({"engine": "mongo", "name": "tienda-mongo", "backups": {"enabled": true, "interval_minutes": 1440, "max_copies": 7}})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "data": {"id": "new", "name": "tienda-mongo", "status": "provisioning"}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let created = env.run(&["db", "create", "tienda-mongo", "--engine", "mongo", "--backups-every", "1d", "--backup-copies", "7"]).await;
+    assert_eq!(created.code, 0, "{}", created.stderr);
+
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/trash")))
+        .respond_with(ok(json!([{"kind": "database", "id": "77777777-7777-7777-7777-777777777777", "name": "vieja", "engine": "postgres",
+            "trashed_at": "2026-12-09T10:00:00Z", "purge_at": "2026-12-10T10:00:00Z", "restorable": true}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases/77777777-7777-7777-7777-777777777777/undelete")))
+        .and(body_json(json!({"name": "vieja-2"})))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "data": {"id": "77777777-7777-7777-7777-777777777777", "name": "vieja-2", "status": "restoring"}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let trash = env.run(&["db", "trash"]).await;
+    assert_eq!(trash.code, 0, "{}", trash.stderr);
+    assert_eq!(trash.json()[0]["name"], "vieja");
+    let back = env.run(&["db", "undelete", "vieja", "--name", "vieja-2"]).await;
+    assert_eq!(back.code, 0, "{}", back.stderr);
+    assert_eq!(back.json()["status"], "restoring");
+}

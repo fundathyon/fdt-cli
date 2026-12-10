@@ -5,6 +5,10 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+- Comandos nuevos para lo que Core ya tenía y `fdt` no: `fdt domains list|show|add|routes set|verify|remove` (dominios propios con rutas por path: registros DNS que hay que crear, estado y `last_error` explicados, cupo del plan comprobado antes de enviar con exit 6 `quota.custom_domains_exceeded`, `verify --wait` hasta `active` o con los registros que faltan), `fdt db backups list|create|restore|delete|policy`, `fdt db trash`, `fdt db undelete` y `fdt db create --backups-every --backup-copies`. Las acciones destructivas piden `--confirm` (el dominio, el nombre de la base al restaurar, el id del backup al borrarlo). `db set-credentials` ya no dice que solo sirve para Postgres. Pistas nuevas para `deploy.domain_taken`, `deploy.verify_too_soon` y los errores de backups. El análisis está en `docs/analysis-2026-12.md`. Necesita las rutas nuevas del gateway público ([fundathyon/gateway#10](https://github.com/fundathyon/gateway/pull/10)); sin ellas responden el 404 del gateway. Skill nueva `fdt-domains` (0.1.0); `fdt-databases` (0.4.0) con MongoDB, backups y papelera; `foundathyon` (0.2.0), `fdt-basics` (0.7.0), `fdt-troubleshoot` (0.6.0) y `fdt-org` (0.2.0) los enrutan y explican sus errores ([#24](https://github.com/fundathyon/fdt-cli/pull/24)).
+
 ## [0.1.7] - 2026-11-27
 
 - `fdt-deploy` (0.7.1): el modo `dockerize` ya no ejecuta Docker. Antes, si Docker estaba disponible, el agente corría `docker build` y `docker run` para probar el Dockerfile, y podía intentar arrancar Docker. El build real corre en GitHub Actions; si la persona quiere probar en local, el agente le da el comando ([#21](https://github.com/fundathyon/fdt-cli/pull/21)).

@@ -210,10 +210,15 @@ contexto sin llamar a la API; `fdt doctor` comprueba todo.
 | `fdt deploys <svc> [<id>] [--job N]` | Historial, detalle con el build, log de un job. `<id>`: cualquier prefijo que no sea ambiguo |
 | `fdt logs <svc>` | Últimas líneas (`--tail`, `--since`, `--until`: duración o fecha RFC 3339) |
 | `fdt env list\|set\|unset\|import\|pull` | Variables; los secretos salen enmascarados. `list` sin variables lo dice; `unset` avisa de las que no existen; `set\|unset\|import --wait` espera al reinicio |
-| `fdt db list\|show\|create\|delete` | Bases Postgres y MongoDB (`--engine` se comprueba contra los motores que ofrece la organización) |
+| `fdt domains list\|show` | Dominios propios con su estado, motivo (`last_error`), rutas y los registros DNS que hay que crear; el cupo del plan (`used`/`limit`) |
+| `fdt domains add <dominio>` | Alta con rutas por path (`--route /=web --route /api=api --strip-prefix /api`, o `-s <servicio>` para todo); comprueba el cupo antes de enviar (exit 6) |
+| `fdt domains routes set` · `verify [--wait]` · `remove --confirm` | Reemplazar las rutas, «Comprobar ahora» (con `--wait` hasta `active`, `failed` con el motivo o `--timeout` con los registros que faltan) y quitar el dominio |
+| `fdt db list\|show\|create\|delete` | Bases Postgres y MongoDB (`--engine` se comprueba contra los motores que ofrece la organización; `--backups-every 1d --backup-copies 7` los programa desde el principio) |
 | `fdt db url --reveal` · `credentials [--reveal]` | Contraseña y cadenas: solo con `--reveal` (`url` sin él sale con 2) |
-| `fdt db set-credentials` | Cambia usuario/contraseña de Postgres (`--password-stdin\|--password-from-env`, `--confirm`) |
+| `fdt db set-credentials` | Cambia usuario/contraseña de Postgres o MongoDB (`--password-stdin\|--password-from-env`, `--confirm`) |
 | `fdt db link\|unlink\|connect` | Base en un proyecto; abrir `psql`/`mongosh` |
+| `fdt db backups list\|create\|restore\|delete\|policy` | Backups: listar con la programación y los límites del plan, sacar uno (`--wait`), restaurar sobre la misma base (`--confirm <base>`, `--wait`), borrar (`--confirm <id>`) y programar (`--enable --every 1d --copies 7`, `--disable`) |
+| `fdt db trash` · `undelete` | Bases borradas en la papelera (24 h) y recuperarlas con el mismo host y credenciales (`--name` si otra tomó su nombre) |
 | `fdt api <MÉTODO> <ruta>` | Llamada cruda autenticada (como `gh api`); `{org}`, `{project}`, `{service}` se rellenan. Con un error HTTP stdout queda vacío y el cuerpo va en `error.details.body` |
 | `fdt skills [list\|add\|remove\|update]` · `completions` · `update` | Skills para agentes (`add all`, `remove all`; un nombre que no existe sale con 5), autocompletado, actualizar |
 
@@ -316,7 +321,8 @@ fdt skills add all --from ./skills            # desde una carpeta en vez del bin
 | `foundathyon` | Punto de entrada: qué es cada producto, qué skill usar y cómo crear una app desde cero |
 | `fdt-basics` | Reglas base: sesión, contexto, `--json`, códigos de salida, permisos |
 | `fdt-deploy` | Llevar un repo de GitHub a producción |
-| `fdt-databases` | Crear una base de datos y conectarla a un servicio |
+| `fdt-databases` | Crear una base de datos (Postgres o MongoDB), conectarla a un servicio, backups y papelera |
+| `fdt-domains` | Servir servicios en un dominio propio: rutas, registros DNS, estados y comprobación |
 | `fdt-org` | Plan, consumo y cuotas, miembros y tokens para CI |
 | `fdt-troubleshoot` | Diagnosticar un deploy o un servicio que falla |
 | `accounts-integration` | Escribir el código que integra login, registro, tokens, OAuth y demás de Accounts |
@@ -348,9 +354,9 @@ el mismo `name:` en su `SKILL.md`; esas las salta con un aviso (y en
 ## Lo que todavía no hay
 
 Core aún no tiene rutas para: logs en vivo (`logs -f`; el gateway tampoco
-deja pasar streaming), respaldos/restauración de bases, activar el acceso
-público de una base, ni desplegar un commit concreto (`deploy` usa la cabeza de
-la rama; `rollback` vuelve a imágenes que ya existen). `fdt` no los inventa:
+deja pasar streaming), descargar un backup o restaurarlo en otra base, activar
+el acceso público de una base, ni desplegar un commit concreto (`deploy` usa la
+cabeza de la rama; `rollback` vuelve a imágenes que ya existen). `fdt` no los inventa:
 cuando existan se añaden. Mientras, `fdt api` cubre cualquier ruta.
 
 ## Desarrollo

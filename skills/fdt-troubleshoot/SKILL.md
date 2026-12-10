@@ -1,8 +1,8 @@
 ---
 name: fdt-troubleshoot
-description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*` y `cli.*`). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, o la persona pregunte "por qué no despliega" o "por qué está caído".
+description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, o la persona pregunte "por qué no despliega" o "por qué está caído".
 metadata:
-  version: "0.5.1"
+  version: "0.6.0"
   owner: fundathyon
 ---
 
@@ -82,6 +82,14 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 | `quota.deploy.memory` | memoria total del plan | baja `--memory` de otro servicio solo si la persona lo decide |
 | `quota.deploy.service_memory` | memoria máxima por servicio | usa un valor menor |
 | `quota.deploy.databases` | tope de bases | informa |
+| `quota.custom_domains_exceeded` | dominios propios: el plan no los incluye (Free) o están todos usados (Starter 1, Pro 5) | informa `used`/`limit` (`error.details.meta`); no borres dominios para hacer sitio |
+| `quota.deploy.db_backup_interval`, `quota.deploy.db_backup_copies` | backups programados fuera del plan | `fdt db backups policy <base>` muestra los límites; usa valores dentro |
+| `deploy.domain_taken` | el dominio ya está en Foundathyon (otra organización, o esta: `--if-not-exists`) | si es de la persona en otra organización, que lo quite allí |
+| `deploy.verify_too_soon` | una comprobación de dominio cada 10 s | espera; `fdt domains show <dominio>` |
+| `deploy.deployer_unavailable` | el servidor de despliegues no respondió; no se guardó nada | reintenta una vez en unos minutos |
+| `deploy.backups_unavailable` | el entorno no tiene almacenamiento de backups | informa; no hay backups ni papelera |
+| `deploy.backup_in_progress`, `deploy.backup_not_restorable`, `deploy.database_not_ready` | ya hay un backup en curso / el backup no es `succeeded` / la base no está `ready` | `fdt db backups list <base>`, `fdt db show <base>` y espera |
+| `deploy.database_restore_name_taken` | otra base tomó el nombre de la que está en la papelera | `fdt db undelete <base> --name <nuevo>` |
 | `deploy.workflow_missing` | el workflow no está en la rama o no acepta `workflow_dispatch` | fusionar el PR o reinstalar: `fdt service install-workflow <svc> --mode pull_request` |
 | `deploy.subdomain_invalid`, `deploy.slug_reserved`, `deploy.slug_taken` | subdominio de `service create` mal formado, de Foundathyon o en uso | otro subdominio (`--dry-run` muestra la URL final) |
 | `fdt.service_exists` | `service create` de una app que ya tiene servicio | `--if-not-exists` lo devuelve; `fdt service update` lo cambia |
@@ -95,6 +103,15 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 | `cli.invalid_project` | `project_ids` con un id que no es uuid o de otra org (422) | `fdt project list` y usa sus ids |
 | `deploy.service_paused`, `deploy.not_paused` | restart de un pausado / resume de uno activo | `fdt service show tienda-web --json` y elige |
 | (sin error) URL con 502 genérico | el servicio está `paused` (0 contenedores); `fdt status` lo avisa | con permiso, `fdt service resume tienda-web --wait` |
+
+## Un dominio propio que no carga
+
+`fdt domains show <dominio> --json`: `status`, `last_error` y `dns_records[].ok`.
+`pending_dns` con algún `ok: false` → faltan registros o no se han propagado;
+`failed` → `last_error`; `dns_disconnected` → alguien cambió el DNS. Si el
+dominio está `active` y responde 502, el problema es el servicio de su ruta
+(`routes[].service_name`): sigue el orden fijo de arriba con ese servicio. Las
+causas y arreglos de cada estado y código están en la skill `fdt-domains`.
 
 Para cualquier scope nuevo: lee `error.message` y `error.hint`; si no resuelven, informa con el JSON del error. Sin cuota tampoco se "arregla" con otra cuenta o `fdt api`.
 

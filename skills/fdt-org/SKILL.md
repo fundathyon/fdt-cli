@@ -2,7 +2,7 @@
 name: fdt-org
 description: La organización de Foundathyon con `fdt`: plan, consumo y cuotas (`fdt org usage`), miembros, y tokens para agentes y CI (`fdt token`). Actívala cuando la persona pregunte cuánto lleva usado, qué incluye su plan, por qué algo falla con `quota.*` o exit 6, quién está en la organización, o pida un token para GitHub Actions, otro agente o un script.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   owner: fundathyon
 ---
 
@@ -30,6 +30,9 @@ bloque por producto. Cada contador es `{used, limit, over, overage_allowed, limi
 | `monitoring` | `monitors` |
 | `registry_storage` | `used_bytes`, `limit_bytes` (imágenes del registry) |
 
+`deploy.custom_domains` son los dominios propios: Free 0, Starter 1, Pro 5,
+Enterprise sin límite (`-1`). Con `limit: 0` la función no está en el plan.
+
 Al responder "¿cuánto llevo?" resume solo lo que la persona usa (lo que tiene
 `used > 0` o está cerca del límite), con `used / limit`, y di el plan y el periodo.
 
@@ -50,6 +53,8 @@ Errores habituales:
 | `quota.deploy.services`, `quota.deploy.databases` | Deploy lleno: servicios o bases |
 | `quota.deploy.memory` | La memoria total de los servicios superaría el plan |
 | `quota.deploy.service_memory` | La memoria pedida para un servicio supera el máximo por servicio |
+| `quota.custom_domains_exceeded` | Dominios propios: el plan no los incluye (`limit` 0, Free) o ya están todos usados (skill `fdt-domains`) |
+| `quota.deploy.db_backup_interval`, `quota.deploy.db_backup_copies` | Backups programados más seguidos o con más copias de lo que deja el plan (`fdt db backups policy <base>` muestra los límites) |
 | `quota.users_exceeded` | La app de Accounts llegó al máximo de usuarios del plan |
 | `quota.api_keys_exceeded`, `quota.roles_exceeded`, `quota.webhooks_exceeded`, `quota.oauth_providers_exceeded` | Accounts: ese contador del plan está lleno |
 | `quota.tenant_read_only` | La organización quedó en solo lectura (pago o límite superado): solo se puede leer |

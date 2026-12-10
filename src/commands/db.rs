@@ -77,6 +77,9 @@ pub struct CreateArgs {
     pub db_user: Option<String>,
     pub project: Option<String>,
     pub if_not_exists: bool,
+    /// Scheduled backups from the start: how often and how many copies.
+    pub backups_every: Option<std::time::Duration>,
+    pub backup_copies: Option<u32>,
     pub wait: bool,
     pub timeout: std::time::Duration,
     pub dry_run: bool,
@@ -108,6 +111,13 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
             }
             if let Some(p) = &a.project {
                 body["project_id"] = json!(resolve::id(&resolve::project(&api, &org.id, p).await?));
+            }
+            if let Some(every) = a.backups_every {
+                let mut backups = json!({"enabled": true, "interval_minutes": super::backups::minutes(every)?});
+                if let Some(c) = a.backup_copies {
+                    backups["max_copies"] = json!(c);
+                }
+                body["backups"] = backups;
             }
             if a.dry_run {
                 return dry_run(ctx, "db create", "POST", &databases_path(&org.id), Some(body));

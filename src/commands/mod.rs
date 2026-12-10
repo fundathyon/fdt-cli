@@ -1,8 +1,10 @@
 //! The commands. Each one resolves names to ids, calls Core and prints the
 //! API's `data` as JSON, or a table when a person is reading.
 
+pub mod backups;
 pub mod db;
 pub mod deploy;
+pub mod domains;
 pub mod env;
 pub mod misc;
 pub mod org;

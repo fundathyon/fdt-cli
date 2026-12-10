@@ -1,8 +1,8 @@
 ---
 name: fdt-databases
-description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, o migraciones contra la base de producción. Explica URL interna vs pública.
+description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente; también backups (manuales, programados, restaurar) y la papelera de bases borradas. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, migraciones contra la base de producción, un backup o respaldo, restaurar datos, o recuperar una base borrada. Explica URL interna vs pública.
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   owner: fundathyon
 ---
 
@@ -22,6 +22,7 @@ fdt org usage --json                                   # cupo: deploy.databases 
 fdt service show tienda-web --json                     # el proyecto del servicio al que se conecta
 fdt db create tienda-pg --project tienda --wait --if-not-exists --dry-run --json   # primero en seco
 fdt db create tienda-pg --project tienda --wait --if-not-exists --json     # --engine mongo para MongoDB
+#   con backups desde el principio: --backups-every 1d --backup-copies 7 (ver "Backups")
 fdt db show tienda-pg --json                           # sin contraseña
 fdt env set DATABASE_URL --from-db tienda-pg -s tienda-web
 fdt env list -s tienda-web --json                      # DATABASE_URL aparece enmascarada
@@ -31,7 +32,25 @@ fdt env list -s tienda-web --json                      # DATABASE_URL aparece en
 - Nombre: 3-32, `a-z0-9-`. Motor: `postgres` (por defecto) o `mongo`, si la organización lo ofrece (`engines` en `fdt db list --json`; si no, exit 2 antes de enviar). `--db-name` / `--db-user` eligen el nombre interno y el usuario (por defecto `fd_<org>_<nombre>`).
 - `--wait` que agota `--timeout` sale con 8: la base sigue creándose.
 - Si la base ya existe sin proyecto: `fdt db link tienda-pg --project tienda` (`db unlink` la saca; la base sigue existiendo).
-- `--from-db` guarda la cadena como **secreto** y nunca la imprime. Con `--dry-run` no lee la contraseña (vale con un token `read` y no deja lectura de secreto en la auditoría). Para Mongo, nombra la variable que use la app (`MONGO_URL`, `MONGODB_URI`…).
+- `--from-db` guarda la cadena como **secreto** y nunca la imprime. Con `--dry-run` no lee la contraseña (vale con un token `read` y no deja lectura de secreto en la auditoría).
+
+### MongoDB
+
+Mismo flujo con `--engine mongo` (comprueba antes que `engines` de
+`fdt db list --json` lo incluya). Cada Mongo es una instancia dedicada.
+
+```sh
+fdt db create tienda-mongo --engine mongo -p tienda --wait --if-not-exists --json
+fdt env set MONGO_URL --from-db tienda-mongo -s tienda-web    # el nombre que lea la app: MONGO_URL, MONGODB_URI…
+```
+
+- Mira en el código qué variable lee la app (`process.env.MONGODB_URI`,
+  `os.environ["MONGO_URL"]`…) y usa ese nombre; no inventes uno.
+- La cadena (`mongodb://…`) lleva usuario y contraseña: igual que en
+  Postgres, nunca pasa por ti. La base de datos va en la cadena; si la app
+  pide el nombre aparte, sácalo de `db_name` en `fdt db show --json`.
+- `fdt db connect tienda-mongo` abre `mongosh` (necesita acceso público y
+  terminal: pídeselo a la persona).
 - `env set` redespliega el servicio si ya tiene imagen: avisa si es producción.
 - Sin cupo (`used >= limit`, o exit 6 `quota.deploy.databases`): no crees.
   Ofrece reutilizar una base existente (`fdt db list --json`, `fdt db link`)
@@ -70,13 +89,68 @@ No hay comando para activar el acceso público: es del panel.
   público (`public_host` en `fdt db show`; si está vacío se activa en el panel)
   y ella ejecuta en su terminal `DATABASE_URL=$(fdt db url <base> --reveal --public) <migrar>`.
 
-## Borrar
+## Backups
 
-`fdt db delete <base> --confirm <nombre exacto>` (también con `--dry-run`) destruye los datos y no hay
-respaldos ni restauración en `fdt`. Solo con permiso explícito de la persona
-para esa base, tras `--dry-run`.
+```sh
+fdt db backups list tienda-pg --json        # available, policy, limits y backups (más nuevos primero)
+fdt db backups create tienda-pg --wait --json                       # uno manual ahora
+fdt db backups policy tienda-pg --enable --every 1d --copies 7 --dry-run --json   # programarlos
+fdt db backups policy tienda-pg --disable --json                    # apagarlos (los que hay se quedan)
+```
 
-## Cambiar usuario o contraseña (Postgres)
+- `available: false`: el entorno no tiene almacenamiento de backups; no hay
+  backups ni papelera. Dilo y para.
+- `kind`: `manual`, `scheduled` o `final` (el que se saca al borrar la base).
+  `status`: `pending` → `running` → `succeeded` o `failed` (`error_code`).
+- Programar: la primera vez van `--every` (30m, 6h, 1d) **y** `--copies`; luego
+  cualquiera de los dos por separado. Al encender, el primer backup sale ya;
+  al llegar la copia N+1 se borra la más vieja. Límites del plan en `limits`
+  (`min_interval_minutes`, `max_copies`): fuera de ellos, exit 6
+  `quota.deploy.db_backup_interval` / `quota.deploy.db_backup_copies`.
+- Antes de algo arriesgado (una migración destructiva, `set-credentials`,
+  restaurar), ofrece un backup manual: `fdt db backups create <base> --wait`.
+- `create` con uno en curso: `deploy.backup_in_progress`; espera, no repitas.
+- No hay descarga: los backups no salen de la plataforma, ni para ti ni para
+  la persona. No se puede restaurar en otra base.
+- Todo menos `list` pide token `admin`.
+
+### Restaurar (destructivo)
+
+```sh
+fdt db backups list tienda-pg --json                                         # elige un succeeded
+fdt db backups restore tienda-pg <backup> --confirm tienda-pg --dry-run --json
+fdt db backups restore tienda-pg <backup> --confirm tienda-pg --wait --json
+```
+
+Reemplaza **todos** los datos actuales de la base por los del backup; lo escrito
+después se pierde. Antes, di a la persona la fecha del backup (`created_at`) y
+que las apps verán la base en `restoring` hasta que termine; pide permiso
+explícito para esa base y ese backup, y ofrece antes un backup manual del
+estado actual. `<backup>` es el id o un prefijo. Solo se restaura un
+`succeeded` (si no, exit 2). Si la restauración falla, la base vuelve a
+`ready` con sus datos de antes y `--wait` sale con 1 con el error.
+
+`fdt db backups delete <base> <backup> --confirm <id completo>` borra un backup:
+también con permiso explícito. Los `final` de una base en la papelera no se borran.
+
+## Borrar y papelera
+
+`fdt db delete <base> --confirm <nombre exacto>` (también con `--dry-run`). Si
+el entorno tiene backups, Core saca un backup final y la base pasa **24 h por
+la papelera**; después se purga para siempre. Sin backups (`available: false`),
+el borrado es inmediato. Solo con permiso explícito de la persona para esa
+base, tras `--dry-run`.
+
+```sh
+fdt db trash --json                                   # name, trashed_at, purge_at, restorable
+fdt db undelete tienda-pg --wait --json               # vuelve con el mismo host, usuario y contraseña
+fdt db undelete tienda-pg --name tienda-pg-2 --wait   # si otra base activa tomó el nombre
+```
+
+Recuperarla restaura su backup final: las cadenas de los servicios siguen
+valiendo. `deploy.database_restore_name_taken` → repite con `--name`.
+
+## Cambiar usuario o contraseña
 
 ```sh
 fdt db set-credentials tienda-pg --password-from-env NEW_PG_PASSWORD --confirm tienda-pg --dry-run --json
@@ -85,9 +159,13 @@ fdt env set DATABASE_URL --from-db tienda-pg -s tienda-web     # las apps no se 
 ```
 
 Corta las sesiones abiertas: las apps fallan hasta que actualices su
-`DATABASE_URL`. Solo con permiso explícito. También `--user <nuevo>` y
-`--password-stdin`. No en Mongo.
+`DATABASE_URL` (o `MONGO_URL`). Solo con permiso explícito. También `--user <nuevo>` y
+`--password-stdin`. Vale para Postgres y MongoDB. La contraseña nueva la pone
+la persona en su variable de entorno o en un archivo; tú no la inventas ni la
+ves.
 
 ## Lo que `fdt` no hace hoy
 
-Respaldos, restauración, activar acceso público. Dilo; no lo improvises con `fdt api`.
+Descargar un backup, restaurarlo en otra base, activar el acceso público, el
+editor SQL y el explorador Mongo (son del panel; ningún token de CI entra).
+Dilo; no lo improvises con `fdt api`.

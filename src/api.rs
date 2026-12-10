@@ -196,6 +196,25 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
         "deploy.database_name_taken" => "elige otro nombre o usa --if-not-exists",
         "deploy.database_not_ready" => "fdt db show <base> (espera a que esté ready)",
         "deploy.app_not_found" => "fdt api GET /organizations/{org}/apps (revisa la app o el repo)",
+        "deploy.domain_taken" => {
+            "ese dominio ya está en Foundathyon, en esta u otra organización: si es tuyo en otra organización, quítalo allí primero (fdt domains list)"
+        }
+        "deploy.domain_not_found" => "fdt domains list",
+        "deploy.verify_too_soon" => "espera 10 s entre comprobaciones; fdt domains show <dominio> muestra la última",
+        "deploy.invalid_hostname" => {
+            "el dominio completo (app.acme.com o acme.com), sin https://, rutas, comodines, IPs ni dominios de Foundathyon"
+        }
+        "deploy.invalid_path_prefix" | "deploy.duplicate_path_prefix" | "deploy.routes_required" | "deploy.too_many_routes" => {
+            "de 1 a 10 --route PREFIJO=SERVICIO, cada prefijo una vez: / o /api (letras, números, . _ ~ -, sin / al final)"
+        }
+        "deploy.route_service_not_found" => "un servicio de --route no existe en la organización: fdt service list",
+        "deploy.deployer_unavailable" => "el servidor de despliegues no respondió y no se guardó nada: reintenta en unos minutos",
+        "deploy.backups_unavailable" => "este entorno no tiene almacenamiento de backups: avisa a quien opera la plataforma",
+        "deploy.backup_in_progress" => "ya hay un backup en curso: fdt db backups list <base> y espera a que termine",
+        "deploy.backup_not_restorable" => "solo se restaura un backup succeeded: fdt db backups list <base>",
+        "deploy.backup_policy_invalid" => "fdt db backups policy <base> muestra los límites del plan (intervalo mínimo y copias)",
+        "deploy.database_restore_name_taken" => "otra base usa ya ese nombre: fdt db undelete <base> --name <nombre-nuevo>",
+        "deploy.database_not_trashed" => "esa base no está en la papelera: fdt db trash",
         "deploy.registry_slug_missing" | "deploy.registry_not_configured" => {
             "configura el registry de la organización en el panel"
         }

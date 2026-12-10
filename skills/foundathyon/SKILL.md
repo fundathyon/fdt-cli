@@ -1,8 +1,8 @@
 ---
 name: foundathyon
-description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica qué es cada producto (Deploy, bases de datos, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
+description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica qué es cada producto (Deploy, dominios propios, bases de datos con backups, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   owner: fundathyon
 ---
 
@@ -16,9 +16,10 @@ de usarla: la persona pide en lenguaje natural y tú ejecutas `fdt`.
 
 ```
 Organización (plan, miembros, tokens)          → skill fdt-org
+├── Dominios propios (acme.com → servicios)    → skill fdt-domains
 └── Proyecto
     ├── Servicio de deploy (app de un repo)    → skill fdt-deploy (y fdt-troubleshoot)
-    ├── Base de datos Postgres o MongoDB       → skill fdt-databases
+    ├── Base de datos Postgres o MongoDB       → skill fdt-databases (también backups y papelera)
     └── App de Accounts (usuarios y login)     → skill accounts-integration (escribir el código)
                                                  la app se crea y configura en el panel
 ```
@@ -32,9 +33,11 @@ hacer nunca): skill `fdt-basics`. Léela antes de ejecutar cualquier `fdt`.
 |---|---|
 | Desplegar un repo, "súbelo", el primer deploy, redeploy, rollback | `fdt-deploy` |
 | Algo falló, un servicio caído, un 5xx, exit 7 u 8 | `fdt-troubleshoot` |
-| Una base de datos, `DATABASE_URL`, migraciones | `fdt-databases` |
+| Una base de datos (Postgres o MongoDB), `DATABASE_URL`/`MONGO_URL`, migraciones | `fdt-databases` |
+| Backups de una base, restaurar datos, recuperar una base borrada | `fdt-databases` |
+| "Pon mi dominio", `app.midominio.com`, HTTPS en su dominio, `/api` a otro servicio, un dominio que no carga | `fdt-domains` |
 | Usuarios, registro, login, OAuth, roles: el código de la app (signup, signin, refresh, middleware) | `accounts-integration` |
-| Plan, consumo, cuotas (exit 6), miembros, tokens para CI | `fdt-org` |
+| Plan, consumo, cuotas (exit 6, también `quota.custom_domains_exceeded`), miembros, tokens para CI | `fdt-org` |
 
 ## Antes de empezar
 
@@ -76,12 +79,14 @@ sigue este orden y di en cada paso qué vas a crear:
    commit` lanza el primer build ya con todo, y `fdt deploy --wait` lo sigue.
 7. **Verificar**: la URL del servicio responde y, si hay login, un signup y un
    signin de prueba funcionan. Entrega la URL y lo que creaste.
+8. **Dominio propio**, si la persona lo pide: `fdt-domains` (necesita plan
+   Starter o superior; la persona crea los registros DNS en su proveedor).
 
 ## Lo que no se hace desde aquí
 
 Crear el repo en GitHub y subir el código (pide permiso para cada commit y
 push), instalar la GitHub App en la organización, invitar miembros, pagar o subir de
-plan, y dominios propios se hacen en el panel de Foundathyon. Dilo así y sigue
+plan se hacen en el panel de Foundathyon. Dilo así y sigue
 con lo demás. Si un comando no existe, no lo simules con `fdt api` ni con
 `curl` a ciegas: di que hoy no se puede.
 

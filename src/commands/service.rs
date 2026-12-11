@@ -502,15 +502,26 @@ pub async fn update(ctx: &Ctx, a: ServiceUpdate) -> Result<()> {
     ctx.out.print(&data, || detail(&data))
 }
 
-/// What deleting a service leaves in its GitHub repo (Core does not touch
-/// it), as the panel says it: the workflow and the secret with the registry
-/// token, now revoked.
-pub fn github_leftovers(service: &Value) -> Value {
+/// What deleting a service leaves in its GitHub repo, as the panel says it:
+/// the workflow and the secret with the registry token, now revoked. `others`
+/// is how many other live services the app keeps: they share the workflow
+/// file and the secret, so there is nothing to remove (Core writes the
+/// workflow again without the deleted service).
+pub fn github_leftovers(service: &Value, others: usize) -> Value {
     const WORKFLOW: &str = ".github/workflows/foundathyon.yml";
     const SECRET: &str = "FOUNDATHYON_REGISTRY_TOKEN";
     let repo = service["app"]["repository_full_name"].as_str().filter(|r| !r.is_empty());
     let branch = service["branch"].as_str().filter(|b| !b.is_empty());
     let runs_on_push = service["auto_deploy"] != false;
+    if others > 0 {
+        return json!({
+            "repository": repo,
+            "workflow_path": WORKFLOW,
+            "secret_name": SECRET,
+            "shared_with": others,
+            "remove": [],
+        });
+    }
     json!({
         "repository": repo,
         "workflow_path": WORKFLOW,
@@ -525,6 +536,13 @@ pub fn github_leftovers(service: &Value) -> Value {
 }
 
 fn leftovers_message(l: &Value) -> String {
+    if let Some(others) = l["shared_with"].as_u64() {
+        let (noun, verb) = if others == 1 { ("otro servicio", "usa") } else { ("otros servicios", "usan") };
+        return format!(
+            "El workflow y el secreto {} del repo se quedan: {others} {noun} de la app los {verb}. No los quites.",
+            s(l, "secret_name"),
+        );
+    }
     let repo = l["repository"].as_str().map(|r| format!(" {r}")).unwrap_or_default();
     let effect = match (l["runs_on_push"].as_bool(), l["branch"].as_str()) {
         (Some(true), Some(b)) => format!("cada push a {b} correrá ese workflow y fallará al entrar al registry"),
@@ -540,6 +558,19 @@ fn leftovers_message(l: &Value) -> String {
     )
 }
 
+/// How many other live services the app of `service` has. An org listing that
+/// fails counts as none: the usual warning stays, which is the cautious side.
+async fn other_services(api: &crate::api::Api, org: &str, service: &Value) -> usize {
+    let (id, app) = (service["id"].as_str(), service["app_id"].as_str());
+    let Some(app) = app.filter(|a| !a.is_empty()) else { return 0 };
+    resolve::services(api, org)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|o| o["app_id"].as_str() == Some(app) && o["id"].as_str() != id && o["status"] != "deleting")
+        .count()
+}
+
 pub async fn delete(ctx: &Ctx, query: Option<String>, confirm: Option<String>, dry: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
     // The slug in --confirm is what protects it, also with the linked service.
@@ -548,7 +579,7 @@ pub async fn delete(ctx: &Ctx, query: Option<String>, confirm: Option<String>, d
     let path = service_path(&org.id, &resolve::id(&service));
     // Also in a dry run: it would pass where the real one is refused otherwise.
     ctx.confirm(&slug, confirm.as_deref(), "borrar el servicio")?;
-    let leftovers = github_leftovers(&service);
+    let leftovers = github_leftovers(&service, other_services(&api, &org.id, &service).await);
     if dry {
         ui::warn(&leftovers_message(&leftovers));
         return dry_run_with(ctx, "service delete", "DELETE", &path, None, json!({"github_leftovers": leftovers}));
@@ -556,6 +587,12 @@ pub async fn delete(ctx: &Ctx, query: Option<String>, confirm: Option<String>, d
     let mut data = api.delete(&path).await?;
     ui::success(&format!("Servicio «{slug}» en borrado (deleting): desaparece cuando el deployer confirma."));
     ui::warn(&leftovers_message(&leftovers));
+    // Core writes the shared workflow again for the services that stay; if
+    // GitHub refused, the file still lists this one.
+    if data["workflow"]["status"] == "failed" {
+        let why = data["workflow"]["error"]["message"].as_str().unwrap_or("GitHub no aceptó el commit");
+        ui::warn(&format!("Core no pudo reescribir el workflow sin este servicio ({why}): reinstálalo desde otro servicio de la app."));
+    }
     match &mut data {
         Value::Object(map) => {
             map.insert("github_leftovers".into(), leftovers);

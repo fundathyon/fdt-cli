@@ -5,6 +5,8 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
 - `fdt service delete` ya no manda quitar el workflow ni el secreto del repo cuando la app tiene otros servicios: los siguen usando (Core reescribe el workflow sin el servicio borrado). `github_leftovers.remove` sale vacío y trae `shared_with` (cuántos servicios más tiene la app); si GitHub rechaza el commit del workflow (`data.workflow.status` `failed`), avisa. Con el último servicio de la app, todo igual que antes. Necesita el borrado de Core 1.80.0 para que el workflow se reescriba ([fundathyon/core#202](https://github.com/fundathyon/core/pull/202)); contra un Core anterior solo cambia el aviso. `fdt-deploy` (0.7.2) lo explica ([#26](https://github.com/fundathyon/fdt-cli/pull/26)).
 
 ## [0.2.0] - 2026-12-10

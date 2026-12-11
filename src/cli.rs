@@ -501,7 +501,7 @@ pub enum ServiceCommand {
     /// Cambia ajustes (nombre, rama, puerto, memoria, healthcheck, build).
     Update(ServiceUpdate),
     /// Borra un servicio. Exige --confirm <slug exacto>, también con --dry-run.
-    #[command(after_help = "No toca el repo de GitHub: allí quedan .github/workflows/foundathyon.yml y el secreto\nFOUNDATHYON_REGISTRY_TOKEN (revocado). Con auto deploy, cada push a la rama corre el workflow y falla al\nentrar al registry. Quítalos con:\n  git rm .github/workflows/foundathyon.yml && git commit -m \"chore: remove Foundathyon deploy\" && git push\n  gh secret delete FOUNDATHYON_REGISTRY_TOKEN --repo <dueño/repo>")]
+    #[command(after_help = "No toca el repo de GitHub: allí quedan .github/workflows/foundathyon.yml y el secreto\nFOUNDATHYON_REGISTRY_TOKEN (revocado). Con auto deploy, cada push a la rama corre el workflow y falla al\nentrar al registry. Si la app tiene otros servicios, siguen usando el workflow y el secreto: no los quites (Core reescribe el workflow sin el servicio borrado). Si era el último, quítalos con:\n  git rm .github/workflows/foundathyon.yml && git commit -m \"chore: remove Foundathyon deploy\" && git push\n  gh secret delete FOUNDATHYON_REGISTRY_TOKEN --repo <dueño/repo>")]
     Delete {
         #[command(flatten)]
         service: Svc,

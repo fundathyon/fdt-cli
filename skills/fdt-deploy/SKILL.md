@@ -3,7 +3,7 @@ name: fdt-deploy
 description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo. Para redeploys de un servicio ya vivo basta fdt-basics.
 argument-hint: "[dockerize]"
 metadata:
-  version: "0.7.1"
+  version: "0.7.2"
   owner: fundathyon
 ---
 
@@ -276,7 +276,7 @@ fdt deploy tienda-web --wait --timeout 15m --json
 
 Redeploy sin build: `fdt redeploy tienda-web --wait --json` repite **la imagen que corre** (tras un rollback, la del rollback); `fdt deploy` vuelve a la cabeza de la rama. Volver a una imagen anterior: `fdt rollback tienda-web --to <deployment> --wait --json` (solo un deployment `live` o `superseded`: uno `failed` sale con 2; o `--tag`, `--digest`; pide admin).
 
-Borrar el servicio (`fdt service delete … --confirm <slug>`, con permiso) no toca GitHub: en el repo quedan `.github/workflows/foundathyon.yml` y el secreto `FOUNDATHYON_REGISTRY_TOKEN` (revocado), y con auto deploy cada push correrá el workflow y fallará. La salida (y el `--dry-run`) trae `data.github_leftovers.remove` con los comandos (`git rm …`, `gh secret delete …`); pide permiso antes de ejecutarlos.
+Borrar el servicio (`fdt service delete … --confirm <slug>`, con permiso) no toca GitHub: en el repo quedan `.github/workflows/foundathyon.yml` y el secreto `FOUNDATHYON_REGISTRY_TOKEN` (revocado), y con auto deploy cada push correrá el workflow y fallará. La salida (y el `--dry-run`) trae `data.github_leftovers.remove` con los comandos (`git rm …`, `gh secret delete …`); pide permiso antes de ejecutarlos. Si la app tiene otros servicios, no: siguen usando el workflow y el secreto, `remove` sale vacío (`shared_with` dice cuántos) y Core reescribe el workflow sin el servicio borrado; si GitHub lo rechaza, `data.workflow.status` es `failed`.
 
 ## 6. Opcional: login en la app
 

@@ -1995,6 +1995,44 @@ async fn service_delete_warns_about_what_stays_in_the_repo() {
     assert_eq!(run.json()["github_leftovers"]["repository"], "acme/api");
 }
 
+/// A service that shares its app (and so the workflow file and the secret)
+/// with others must not be told to remove them.
+#[tokio::test]
+async fn service_delete_does_not_say_to_remove_what_other_services_of_the_app_use() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([
+            {"id": SVC, "slug": "api-acme", "name": "api", "status": "live", "branch": "develop", "auto_deploy": true,
+             "app_id": "app-1", "app": {"repository_full_name": "acme/api"}},
+            {"id": "svc-2", "slug": "api-main-acme", "name": "api main", "status": "live", "branch": "main", "app_id": "app-1"},
+            {"id": "svc-3", "slug": "gone-acme", "name": "gone", "status": "deleting", "branch": "old", "app_id": "app-1"},
+            {"id": "svc-4", "slug": "other-acme", "name": "other", "status": "live", "branch": "main", "app_id": "app-2"},
+        ])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "data": {"id": SVC, "status": "deleting",
+            "workflow": {"mode": "commit", "status": "failed", "error": {"code": "branch_protected", "message": "branch protegida"}}}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let dry = env.run(&["service", "delete", "api", "--confirm", "api-acme", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let l = dry.json()["github_leftovers"].clone();
+    assert_eq!(l["shared_with"], 1);
+    assert_eq!(l["remove"], json!([]));
+    assert!(dry.stderr.contains("No los quites"), "{}", dry.stderr);
+    assert!(!dry.stderr.contains("gh secret delete"), "{}", dry.stderr);
+
+    let run = env.run(&["service", "delete", "api", "--confirm", "api-acme"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["github_leftovers"]["remove"], json!([]));
+    assert!(!run.stderr.contains("gh secret delete"), "{}", run.stderr);
+    assert!(run.stderr.contains("branch protegida"), "{}", run.stderr);
+}
+
 #[tokio::test]
 async fn env_set_takes_a_leading_slug_as_the_service_and_waits_for_the_restart() {
     let env = Env::new().await.with_org().await;

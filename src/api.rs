@@ -248,6 +248,19 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
         "deploy.backup_policy_invalid" => "fdt db backups policy <base> muestra los límites del plan (intervalo mínimo y copias)",
         "deploy.database_restore_name_taken" => "otra base usa ya ese nombre: fdt db undelete <base> --name <nombre-nuevo>",
         "deploy.database_not_trashed" => "esa base no está en la papelera: fdt db trash",
+        "deploy.trigger_is_tag" => {
+            "el servicio tiene trigger tag y solo despliega versiones: usa fdt deploy <versión> (fdt versions las lista; fdt create-version crea una)"
+        }
+        "deploy.version_not_found" => {
+            "esa versión no tiene imagen (o aún no: el build del tag puede seguir en GitHub Actions): fdt versions lista las que hay; fdt create-version <versión> crea otra"
+        }
+        "deploy.invalid_version" => "el nombre de la versión queda vacío o con forma de SHA al sanearlo: usa el tag de git (v1.2.0) o el nombre de fdt versions",
+        "deploy.invalid_trigger" => "--trigger branch o --trigger tag",
+        "deploy.invalid_first_deploy" => {
+            "un servicio con trigger tag no despliega builds de la rama: --first-deploy image:<versión> o none (y luego fdt deploy <versión>)"
+        }
+        "deploy.service_deleting" => "el servicio se está borrando: fdt service list",
+        "deploy.registry_unavailable" => "el registry de imágenes no respondió: reintenta en unos minutos",
         "deploy.registry_slug_missing" | "deploy.registry_not_configured" => {
             "configura el registry de la organización en el panel"
         }
@@ -421,6 +434,18 @@ mod tests {
         assert_eq!(err(403, "projects.environments.disabled").kind, Kind::Forbidden);
         assert!(err(409, "projects.environments.not_empty").hint.unwrap().contains("fdt service move"));
         assert_eq!(err(404, "projects.environments.not_found").kind, Kind::NotFound);
+    }
+
+    #[test]
+    fn version_scopes_say_what_to_run() {
+        assert!(err(409, "deploy.trigger_is_tag").hint.unwrap().contains("fdt deploy <versión>"));
+        let not_found = err(404, "deploy.version_not_found");
+        assert_eq!(not_found.kind, Kind::NotFound);
+        let hint = not_found.hint.unwrap();
+        assert!(hint.contains("fdt versions") && hint.contains("fdt create-version"), "{hint}");
+        for scope in ["deploy.invalid_version", "deploy.invalid_trigger", "deploy.invalid_first_deploy", "deploy.service_deleting", "deploy.registry_unavailable", "deploy.registry_not_configured", "deploy.app_not_configured"] {
+            assert!(hint_for_scope(scope).is_some(), "{scope}");
+        }
     }
 
     #[test]

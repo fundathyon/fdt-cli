@@ -1,6 +1,6 @@
 //! The `fdt` command tree and its dispatch.
 
-use crate::commands::{self, backups, db, deploy, domains, env, environment, misc, org, project, service, session};
+use crate::commands::{self, backups, db, deploy, domains, env, environment, misc, org, project, service, session, versions};
 use crate::context::Ctx;
 use crate::failure;
 use crate::ui;
@@ -20,11 +20,12 @@ use std::path::PathBuf;
 \x20\x20org        list · show · usage · members\n\
 \x20\x20project    list · show · create [--if-not-exists] · rename · delete --confirm\n\
 \x20\x20environment list [-p] · create [--if-not-exists] · rename · set-default · delete --confirm [--new-default]\n\
-\x20\x20service    list [-p] · show · create [--repo|--app] [--name --environment] [--if-not-exists] · update · move --to\n\
+\x20\x20service    list [-p] · show · create [--repo|--app] [--name --environment] [--trigger] [--if-not-exists] · update [--trigger] · move --to\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20delete --confirm · setup · diagnose · install-workflow · rotate-registry-token --confirm\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20restart · pause --confirm · resume [--wait]\n\
 \x20\x20deploys    deploy [--rebuild] [--wait --timeout] · redeploy [--wait] · rollback --tag|--digest|--to [--wait]\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20deploys [<id>] [--job] · logs [--tail --since --until]\n\
+\x20\x20versiones  create-version <versión> [--ref --remote --wait] · versions [--app -q -n] · deploy <versión> [-s|--app -p --environment] [--wait]\n\
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
 \x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
 \x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
@@ -173,11 +174,25 @@ pub enum Command {
         #[command(subcommand)]
         command: Box<ServiceCommand>,
     },
-    /// Lanza un deploy: redespliega la imagen de la rama si ya existe, o lanza el workflow de GitHub Actions.
-    #[command(after_help = "Despliega la cabeza de la rama (también después de un rollback); fdt redeploy, en cambio, repite la imagen que corre.\n\nCon --rebuild y --wait: si el build produce la misma imagen que ya corre, el registry no avisa y Core no crea\ndeployment; fdt lo detecta con el run y la imagen de fdt service diagnose y termina con 0 y unchanged: true.\n\nEjemplos:\n  fdt deploy tienda-web --wait --json\n  fdt deploy -s tienda-web --rebuild\n  fdt deploy --wait --timeout 20m   # el servicio de .fdt.toml")]
+    /// Lanza un deploy: sin versión, la cabeza de la rama del servicio (redespliega su imagen si ya existe, o
+    /// lanza el workflow de GitHub Actions); con una versión (fdt deploy <versión>), esa versión ya construida.
+    #[command(after_help = "Sin versión despliega la cabeza de la rama (también después de un rollback); fdt redeploy, en cambio, repite la\nimagen que corre. Un servicio con trigger tag no despliega la rama: solo versiones (deploy.trigger_is_tag).\n\nCon --rebuild y --wait: si el build produce la misma imagen que ya corre, el registry no avisa y Core no crea\ndeployment; fdt lo detecta con el run y la imagen de fdt service diagnose y termina con 0 y unchanged: true.\n\nCon una versión (un tag de git ya construido: fdt versions, fdt create-version) la despliega en UN servicio:\n  1. -s <servicio>, o fdt deploy <servicio> <versión>;\n  2. si no, el servicio de .fdt.toml (con --environment, el de la misma app en ese environment);\n  3. con --app o -p, o sin servicio en .fdt.toml: la app (--app, o la del repo: git remote origin), el\n     proyecto (-p, el de .fdt.toml o el único de la app) y el environment (--environment, FDT_ENVIRONMENT o\n     el de .fdt.toml; nunca el de por defecto sin decirlo). En una terminal pregunta lo que falte; con\n     --no-input (o sin terminal) falla diciendo qué flag falta. Si hay varios servicios, pregunta o lista.\nUn argumento solo es la versión si lo parece (v1, 1.2.0, release/1.2) y ningún servicio se llama así.\n\nEjemplos:\n  fdt deploy tienda-web --wait --json\n  fdt deploy -s tienda-web --rebuild\n  fdt deploy --wait --timeout 20m   # el servicio de .fdt.toml\n  fdt deploy v1.4.0 --project tienda --environment production --wait\n  fdt deploy -s tienda-web-staging v1.4.0-rc.1 --dry-run\n  fdt deploy tienda-web v1.4.0 --wait")]
     Deploy {
-        #[command(flatten)]
-        service: Svc,
+        /// Servicio (slug, nombre o id) o versión; por defecto el servicio de .fdt.toml.
+        #[arg(value_name = "SERVICIO|VERSIÓN")]
+        first: Option<String>,
+        /// Versión, cuando el primer argumento es el servicio.
+        #[arg(value_name = "VERSIÓN")]
+        second: Option<String>,
+        /// Servicio (slug, nombre o id); con él, el único argumento es la versión.
+        #[arg(long = "service", short = 's', value_name = "SERVICIO")]
+        service_flag: Option<String>,
+        /// Con una versión: la app (id, slug, nombre u owner/repo) en vez de la del repo.
+        #[arg(long)]
+        app: Option<String>,
+        /// Con una versión: el proyecto donde buscar el environment.
+        #[arg(long, short = 'p')]
+        project: Option<String>,
         /// Siempre lanza el workflow (build nuevo), sin reutilizar la imagen; saca de la pausa.
         #[arg(long)]
         rebuild: bool,
@@ -236,6 +251,55 @@ pub enum Command {
         /// Con --job: líneas del log (1-5000).
         #[arg(long, requires = "job", default_value_t = 1000)]
         tail: u32,
+    },
+    /// Versiones de una app (tags de git con imagen construida) y en qué servicio y environment corre cada una.
+    #[command(after_help = "La app es --app, la del servicio de -s, la del repo de esta carpeta (git remote origin) o la del servicio de\n.fdt.toml. Lectura: vale con un token de nivel read.\n\nEjemplos:\n  fdt versions\n  fdt versions --app acme/tienda-web -q 1.4 -n 5 --json\n  fdt versions -s tienda-web")]
+    Versions {
+        /// App (id, slug, nombre u owner/repo).
+        #[arg(long, conflicts_with = "service")]
+        app: Option<String>,
+        /// La app de este servicio.
+        #[arg(long = "service", short = 's', value_name = "SERVICIO")]
+        service: Option<String>,
+        /// Busca en la versión, el commit y el digest.
+        #[arg(long = "query", short = 'q', value_name = "TEXTO")]
+        query: Option<String>,
+        /// Cuántas mostrar (1-100), las más recientes primero.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Crea una versión: un tag anotado de git sobre HEAD (o --ref) subido al remoto. GitHub Actions construye su
+    /// imagen; no despliega nada (luego fdt deploy <versión>).
+    #[command(after_help = "Antes de crear el tag comprueba, sin cambiar nada:\n  · que estás en un repo git y la versión es un nombre razonable (letras, dígitos, . _ - /);\n  · que no hay cambios sin commitear (si no, falla: --allow-dirty para seguir; con --ref no se mira);\n  · que el commit ya está en una rama del remoto (git push antes);\n  · que el tag no existe ni en local ni en el remoto (--if-not-exists lo da por bueno si es el mismo commit);\n  · que el workflow de ese commit escucha tags, y que la app del repo tiene algún servicio con trigger tag:\n    sin eso no se construye ninguna imagen (avisa; con --wait falla sin crear el tag).\nUsa el git del sistema y tus credenciales de git. En el registry la versión lleva el nombre del tag saneado\n(release/1.2 → release-1.2).\n\nEjemplos:\n  fdt create-version v1.4.0\n  fdt create-version v1.4.0 --dry-run --json\n  fdt create-version v1.4.1 --ref main --wait --timeout 20m   # en CI: espera a que la imagen exista\n  fdt create-version v1.4.0 --if-not-exists && fdt deploy v1.4.0 --environment staging --wait")]
+    CreateVersion {
+        /// Nombre de la versión (el tag de git): v1.4.0, 1.4.0-rc.1, release/1.4…
+        version: String,
+        /// Commit, rama o tag a etiquetar (por defecto HEAD).
+        #[arg(long = "ref", value_name = "COMMIT|RAMA")]
+        git_ref: Option<String>,
+        /// Remoto al que se sube el tag.
+        #[arg(long, default_value = "origin", value_name = "REMOTO")]
+        remote: String,
+        /// Mensaje del tag anotado (por defecto, la versión).
+        #[arg(long, short = 'm')]
+        message: Option<String>,
+        /// App de Foundathyon que se comprueba (por defecto la del repo).
+        #[arg(long)]
+        app: Option<String>,
+        /// Sigue aunque haya cambios sin commitear (no entran en la versión).
+        #[arg(long)]
+        allow_dirty: bool,
+        /// Si el tag ya existe en el mismo commit, no falla (lo sube si solo estaba en local).
+        #[arg(long)]
+        if_not_exists: bool,
+        /// Espera a que la imagen de la versión esté en el registry (fdt versions); sale con 8 si se acaba --timeout.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, value_name = "DURACIÓN", default_value = "20m", value_parser = commands::parse_duration)]
+        timeout: std::time::Duration,
+        /// Hace todas las comprobaciones y dice qué haría, sin crear ni subir nada.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Logs de ejecución de un servicio (las últimas líneas; sin seguimiento en vivo).
     #[command(after_help = "Ejemplos:\n  fdt logs tienda-web --since 10m\n  fdt logs -s tienda-web --tail 50")]
@@ -493,6 +557,10 @@ pub struct ServiceCreate {
     /// El workflow no corre en cada push a la rama: solo despliega con fdt deploy (auto_deploy=false).
     #[arg(long)]
     pub no_auto_deploy: bool,
+    /// branch (por defecto: cada push a la rama despliega) o tag (no despliega solo: crea versiones con
+    /// fdt create-version y despliégalas con fdt deploy <versión>).
+    #[arg(long, value_parser = ["branch", "tag"])]
+    pub trigger: Option<String>,
     /// Cómo instala Core el workflow y el secreto del registry en el repo: commit (por defecto, como el
     /// panel: commit directo en la rama; ese push lanza el primer build y tu copia local queda atrás: haz
     /// git pull; sube el Dockerfile ANTES), pull_request (abre un PR; el primer build llega al fusionarlo) o
@@ -563,6 +631,9 @@ pub struct ServiceUpdate {
     pub auto_deploy: Option<bool>,
     #[arg(long, value_parser = ["manual", "commit", "pull_request"])]
     pub workflow_mode: Option<String>,
+    /// branch o tag. Pasar a tag (o volver) reescribe el workflow de la app en sus ramas: haz git pull.
+    #[arg(long, value_parser = ["branch", "tag"])]
+    pub trigger: Option<String>,
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -581,9 +652,10 @@ pub enum ServiceCommand {
     },
     /// Crea el servicio de deploy de una app, como el panel: subdominio con el sufijo de la organización,
     /// imagen con el nombre del repo, y el workflow con el secreto del registry instalados en el repo.
-    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
+    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n  fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
     Create(Box<ServiceCreate>),
-    /// Cambia ajustes (nombre, rama, puerto, memoria, healthcheck, build).
+    /// Cambia ajustes (nombre, rama, trigger, puerto, memoria, healthcheck, build).
+    #[command(after_help = "Ejemplos:\n  fdt service update tienda-web --memory 512\n  fdt service update tienda-web-prod --trigger tag   # solo despliega versiones (fdt deploy <versión>)")]
     Update(ServiceUpdate),
     /// Mueve el servicio a otro environment de su proyecto. No cambia su URL, variables ni deploys.
     #[command(after_help = "Ejemplos:\n  fdt service move tienda-web-dev --to dev\n  fdt service move -s tienda-web --to staging --dry-run")]
@@ -1182,7 +1254,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             ServiceCommand::Diagnose { service: s, refresh } => service::diagnose(&ctx, s.get(), refresh).await,
         },
-        Command::Deploy { service: s, rebuild, wait, dry_run } => deploy::deploy(&ctx, s.get(), rebuild, wait, dry_run).await,
+        Command::Deploy { first, second, service_flag, app, project: p, rebuild, wait, dry_run } => {
+            deploy::command(&ctx, deploy::DeployArgs { first, second, service: service_flag, app, project: p, rebuild, wait, dry_run }).await
+        }
+        Command::Versions { app, service: s, query, limit } => versions::list(&ctx, app, s, query, limit).await,
+        Command::CreateVersion { version, git_ref, remote, message, app, allow_dirty, if_not_exists, wait, timeout, dry_run } => {
+            versions::create(&ctx, versions::CreateArgs { version, git_ref, remote, message, app, allow_dirty, if_not_exists, wait, timeout, dry_run }).await
+        }
         Command::Rollback { service: s, tag, digest, to, wait, dry_run } => {
             deploy::rollback(&ctx, s.get(), tag, digest, to, wait, dry_run).await
         }
@@ -1335,6 +1413,28 @@ mod tests {
         assert!(parse(&["project", "rename", "tienda", "--description", "x"]).is_ok());
         assert!(parse(&["token", "create", "ci", "--output", "t"]).is_ok());
         assert!(parse(&["api", "GET", "/organizations/{org}/usage", "-q", "a=b"]).is_ok());
+    }
+
+    #[test]
+    fn accepts_the_version_commands() {
+        assert!(parse(&["create-version", "v1.4.0"]).is_ok());
+        assert!(parse(&["create-version", "v1.4.0", "--ref", "main", "--remote", "upstream", "-m", "x", "--allow-dirty", "--if-not-exists", "--wait", "--timeout", "5m", "--dry-run"]).is_ok());
+        assert!(parse(&["create-version"]).is_err(), "the version is required");
+        assert!(parse(&["versions"]).is_ok());
+        assert!(parse(&["versions", "--app", "acme/web", "-q", "1.4", "-n", "5", "--json"]).is_ok());
+        assert!(parse(&["versions", "--app", "acme/web", "-s", "web"]).is_err(), "--app or -s");
+        // The old deploy, and the new one with a version.
+        assert!(parse(&["deploy"]).is_ok());
+        assert!(parse(&["deploy", "api", "--wait"]).is_ok());
+        assert!(parse(&["deploy", "-s", "api", "--rebuild"]).is_ok());
+        assert!(parse(&["deploy", "v1.4.0", "-p", "tienda", "--environment", "production", "--wait"]).is_ok());
+        assert!(parse(&["deploy", "api", "v1.4.0", "--dry-run"]).is_ok());
+        assert!(parse(&["deploy", "-s", "api", "v1.4.0"]).is_ok());
+        assert!(parse(&["deploy", "v1.4.0", "--app", "acme/web"]).is_ok());
+        assert!(parse(&["deploy", "a", "b", "c"]).is_err());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--trigger", "tag"]).is_ok());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--trigger", "manual"]).is_err());
+        assert!(parse(&["service", "update", "web", "--trigger", "branch"]).is_ok());
     }
 
     #[test]

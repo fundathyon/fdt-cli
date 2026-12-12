@@ -11,6 +11,7 @@ pub mod context;
 pub mod envfile;
 pub mod environments;
 pub mod failure;
+pub mod git;
 pub mod output;
 pub mod resolve;
 pub mod secrets;

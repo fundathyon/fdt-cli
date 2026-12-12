@@ -4,6 +4,7 @@
 pub mod backups;
 pub mod db;
 pub mod deploy;
+pub mod deploy_version;
 pub mod domains;
 pub mod env;
 pub mod environment;
@@ -12,6 +13,7 @@ pub mod org;
 pub mod project;
 pub mod service;
 pub mod session;
+pub mod versions;
 
 use crate::api::{Api, enc};
 use crate::config::OrgRef;

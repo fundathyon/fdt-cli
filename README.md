@@ -246,6 +246,46 @@ del de por defecto del proyecto. Con uno de los tres primeros:
 Crear, renombrar, cambiar el de por defecto, borrar y mover piden un token
 `admin`; leer, cualquiera.
 
+## Versiones
+
+Cada servicio tiene un disparador (`trigger`): `branch` (por defecto, cada push
+a su rama lo despliega) o `tag` (no se despliega solo). Mientras la app tenga
+un servicio `tag`, crear un tag en el repo construye la imagen de esa versión
+sin desplegar nada; la versión llega a un servicio solo con `fdt deploy
+<versión>`. Necesita Core con versiones ([fundathyon/core#209](https://github.com/fundathyon/core/pull/209)).
+
+```sh
+fdt service update web-prod --trigger tag            # Core reescribe el workflow: haz git pull
+fdt create-version v1.4.0 --dry-run                  # comprueba sin crear nada
+fdt create-version v1.4.0 --wait                     # tag anotado en HEAD, push a origin, espera la imagen
+fdt versions                                         # versiones de la app del repo y dónde corre cada una
+fdt deploy v1.4.0 -p tienda --environment production --wait
+fdt deploy web-prod v1.4.0                           # o con el servicio: -s web-prod v1.4.0
+```
+
+- `fdt create-version <versión>` usa el git del sistema: tag anotado sobre HEAD
+  (o `--ref <commit|rama>`) subido a `origin` (o `--remote`), solo ese tag.
+  Antes falla si hay cambios sin commitear (`--allow-dirty` para seguir), si el
+  commit no está en ninguna rama del remoto, si el tag ya existe
+  (`--if-not-exists` lo acepta en el mismo commit) o si el nombre no es
+  razonable (letras, dígitos, `. _ - /`). Avisa si el workflow del commit no
+  escucha tags o la app no tiene servicios `tag` (sin eso no se construye nada;
+  con `--wait` es un error y no crea el tag). `--wait --timeout` espera a que
+  la versión aparezca en `fdt versions` (exit 8 si no llega). En el registry el
+  nombre va saneado (`release/1.2` → `release-1.2`).
+- `fdt deploy <versión>` elige el servicio por `-s` (o `fdt deploy <servicio>
+  <versión>`); si no, el de `.fdt.toml`; si no (o con `--app`/`-p`), la app del
+  repo (`git remote origin`) + el proyecto (`-p`, el de `.fdt.toml` o el único
+  de la app) + el environment (`--environment`, `FDT_ENVIRONMENT` o el de
+  `.fdt.toml`, nunca el de por defecto sin decirlo). En una terminal pregunta
+  lo que falte; sin ella (o con `--no-input`) sale con 2 diciendo qué flag
+  falta. Un argumento solo es una versión si lo parece (`v1`, `1.2.0`,
+  `release/1.2`) y ningún servicio se llama así: `fdt deploy <servicio>` sigue
+  igual que antes.
+- `fdt deploy <servicio>` sin versión en un servicio `tag` sale con 1
+  (`deploy.trigger_is_tag`). `service show|list` muestran `trigger` y
+  `current_version`; `fdt deploys`, la `version` de cada deployment.
+
 ## Comandos
 
 | Comando | Qué hace |
@@ -258,7 +298,7 @@ Crear, renombrar, cambiar el de por defecto, borrar y mover piden un token
 | `fdt org list\|show\|usage\|members` | Organizaciones, detalle, consumo frente al plan, miembros |
 | `fdt project list\|show\|create\|rename\|delete` | Proyectos (`rename` cambia nombre y/o `--description`) |
 | `fdt environment list\|create\|rename\|set-default\|delete` | Environments de un proyecto (`-p` o el de `.fdt.toml`); `delete` exige `--confirm <nombre>` y acepta `--new-default <env>` |
-| `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502). `create --name --environment` crea otro servicio de una app que ya tiene. `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
+| `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502), con su `trigger` y `current_version`. `create --name --environment` crea otro servicio de una app que ya tiene; `create\|update --trigger branch\|tag`. `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
 | `fdt service move` · `fdt db move` | Pasan un servicio o una base a otro environment de su proyecto (`--to <env>`) |
 | `fdt service setup` | Solo lectura: workflow, Dockerfiles sugeridos, token vivo; `--write-workflow` lo escribe en el repo |
 | `fdt service install-workflow` | Instala workflow y secreto en GitHub (`--mode pull_request\|commit`, por defecto el modo del servicio, o `commit` si es `manual`; avisa si es otro; commit dispara un build: haz `git pull`) |
@@ -266,6 +306,9 @@ Crear, renombrar, cambiar el de por defecto, borrar y mover piden un token
 | `fdt service restart\|pause\|resume` | Reiniciar sin deployment (sin `--wait`: la API no dice cuándo vuelve); pausar (0 contenedores, `--confirm`); reanudar (`--wait`) |
 | `fdt service diagnose` | Por qué no despliega: checks del repo, workflow, imagen y deployment |
 | `fdt deploy <svc>` · `redeploy` | `deploy` despliega la cabeza de la rama (`--rebuild` fuerza build; si da la misma imagen que corre, termina con 0 y `unchanged: true`); `redeploy` repite la imagen que corre ahora (tras un rollback, la del rollback). `--wait --timeout` sale con 7 si falla (con los comandos para ver por qué) y 8 si se acaba el tiempo |
+| `fdt create-version <versión>` | Tag anotado de git sobre HEAD (`--ref`) subido al remoto (`--remote`): construye la imagen, no despliega. `--dry-run`, `--allow-dirty`, `--if-not-exists`, `--wait --timeout` |
+| `fdt versions` | Versiones de la app (`--app`, `-s`, o la del repo/`.fdt.toml`) con commit, fecha, digest y en qué servicio/environment corre cada una (`-q`, `-n`) |
+| `fdt deploy <versión>` | Despliega una versión en un servicio (`-s`, o app del repo + `-p` + `--environment`); `--wait`, `--dry-run` |
 | `fdt rollback <svc>` | Vuelve a una imagen anterior: `--tag`, `--digest sha256:<64 hex>` o `--to <deployment>` (live o superseded); `--wait` |
 | `fdt deploys <svc> [<id>] [--job N]` | Historial, detalle con el build, log de un job. `<id>`: cualquier prefijo que no sea ambiguo |
 | `fdt logs <svc>` | Últimas líneas (`--tail`, `--since`, `--until`: duración o fecha RFC 3339) |
@@ -417,7 +460,7 @@ el mismo `name:` en su `SKILL.md`; esas las salta con un aviso (y en
 Core aún no tiene rutas para: logs en vivo (`logs -f`; el gateway tampoco
 deja pasar streaming), descargar un backup o restaurarlo en otra base, activar
 el acceso público de una base, ni desplegar un commit concreto (`deploy` usa la
-cabeza de la rama; `rollback` vuelve a imágenes que ya existen). `fdt` no los inventa:
+cabeza de la rama o una versión ya construida; `rollback` vuelve a imágenes que ya existen). `fdt` no los inventa:
 cuando existan se añaden. Mientras, `fdt api` cubre cualquier ruta.
 
 ## Desarrollo

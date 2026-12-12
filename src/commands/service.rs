@@ -21,6 +21,8 @@ pub fn rows(services: &[Value]) -> Vec<Vec<String>> {
                 s(v, "slug"),
                 ui::status(&s(v, "status")),
                 s(v, "url"),
+                trigger(v),
+                s(v, "current_version"),
                 ui::status(&path(v, "latest_deployment.status")),
                 when(&v["latest_deployment"], "created_at"),
             ]
@@ -28,7 +30,12 @@ pub fn rows(services: &[Value]) -> Vec<Vec<String>> {
         .collect()
 }
 
-pub const HEADERS: [&str; 5] = ["servicio", "estado", "url", "último deploy", "cuándo"];
+pub const HEADERS: [&str; 7] = ["servicio", "estado", "url", "trigger", "versión", "último deploy", "cuándo"];
+
+/// `branch` or `tag` (a Core without triggers: `-`).
+pub fn trigger(v: &Value) -> String {
+    s(v, "trigger")
+}
 
 /// Services of the org, or only those whose app is in `project`.
 pub async fn of_project(api: &crate::api::Api, org: &str, project: Option<&Value>) -> Result<Vec<Value>> {
@@ -82,6 +89,8 @@ pub fn detail(v: &Value) -> String {
         ("url", s(v, "url")),
         ("repo", path(v, "app.repository_full_name")),
         ("rama", s(v, "branch")),
+        ("trigger", trigger_detail(v)),
+        ("versión", s(v, "current_version")),
         ("puerto", s(v, "port")),
         ("memoria", format!("{} MB", s(v, "memory_mb"))),
         ("healthcheck", s(v, "health_path")),
@@ -103,6 +112,16 @@ pub fn detail(v: &Value) -> String {
         text.push_str(&format!("\n\n{note}"));
     }
     text
+}
+
+/// What the trigger means, in the detail view.
+fn trigger_detail(v: &Value) -> String {
+    match v["trigger"].as_str() {
+        Some("tag") => "tag (solo despliega versiones: fdt deploy <versión>)".to_owned(),
+        Some("branch") if v["auto_deploy"] == false => format!("branch (sin auto deploy: fdt deploy {})", s(v, "slug")),
+        Some("branch") => format!("branch (cada push a {} despliega)", s(v, "branch")),
+        _ => "-".to_owned(),
+    }
 }
 
 pub async fn show(ctx: &Ctx, query: Option<String>) -> Result<()> {
@@ -255,7 +274,7 @@ fn add_service_path(org: &str, app: &str) -> String {
 }
 
 /// The live services of the app: by `app_id`, or the one the app points at.
-fn services_of_app<'a>(services: &'a [Value], app: &Value) -> Vec<&'a Value> {
+pub fn services_of_app<'a>(services: &'a [Value], app: &Value) -> Vec<&'a Value> {
     let id = resolve::id(app);
     let mine: Vec<&Value> = services
         .iter()
@@ -288,7 +307,7 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-fn in_environment(service: &Value, env: &Value) -> bool {
+pub fn in_environment(service: &Value, env: &Value) -> bool {
     service["environment_id"].as_str().is_some_and(|e| Some(e) == env["id"].as_str())
         || envs::ids(env, "deploy_service_ids").contains(&resolve::id(service).as_str())
 }
@@ -420,6 +439,15 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         return ctx.out.print(&out, || detail(found));
     }
     let another = plan == Plan::Another;
+    let tag = a.trigger.as_deref() == Some("tag");
+    if tag && a.first_deploy.as_ref().is_some_and(|f| f["mode"] == "build") {
+        let mut f = Failure::new(
+            Kind::Usage,
+            "--first-deploy build no va con --trigger tag: un servicio tag no despliega builds de la rama. Usa --first-deploy image:<versión> o none.",
+        );
+        f.scope = Some("deploy.invalid_first_deploy".into());
+        return Err(f.into());
+    }
     if a.first_deploy.is_some() && !another {
         return Err(fail(
             Kind::Usage,
@@ -504,6 +532,7 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         ("health_path", a.health_path.clone()),
         ("dockerfile_path", a.dockerfile.clone()),
         ("build_context", a.build_context.clone()),
+        ("trigger", a.trigger.clone()),
     ] {
         if let Some(v) = value {
             body[key] = json!(v);
@@ -567,6 +596,9 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
                 options.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
             ));
         }
+        if tag {
+            ui::info(TAG_NOTE);
+        }
         if !another {
             match a.workflow_mode.as_str() {
                 "commit" => ui::warn("Con --workflow-mode commit Core hace commit del workflow en la rama: ese push lanza el primer build (con auto_deploy; el Dockerfile debe estar ya en la rama) y tu copia local queda atrás: haz git pull."),
@@ -610,6 +642,9 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
             _ => ui::info(&format!("Siguiente: fdt service install-workflow {slug} (sube antes el Dockerfile; con --mode commit haz después git pull), y fdt deploy {slug}")),
         }
     }
+    if service["trigger"] == "tag" || (tag && service["trigger"].is_null()) {
+        ui::info(TAG_NOTE);
+    }
     let mut out = service.clone();
     out["workflow"] = workflow.clone();
     if !data["first_deploy"].is_null() {
@@ -619,6 +654,9 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
     out["additional"] = json!(another);
     ctx.out.print(&out, || detail(service))
 }
+
+/// What a service with `trigger: tag` does and does not do.
+const TAG_NOTE: &str = "Con --trigger tag el servicio no despliega con los pushes a su rama: crea una versión (fdt create-version <versión>, que construye la imagen sin desplegar) y despliégala con fdt deploy <versión>.";
 
 fn workflow_failed(workflow: &Value, slug: &str) {
     ui::warn(&format!(
@@ -722,6 +760,9 @@ pub async fn update(ctx: &Ctx, a: ServiceUpdate) -> Result<()> {
     if let Some(v) = a.workflow_mode {
         put("workflow_mode", json!(v));
     }
+    if let Some(v) = &a.trigger {
+        put("trigger", json!(v));
+    }
     if body.is_empty() {
         return Err(fail(Kind::Usage, "No hay nada que cambiar: pasa al menos un flag (fdt service update --help)."));
     }
@@ -732,7 +773,35 @@ pub async fn update(ctx: &Ctx, a: ServiceUpdate) -> Result<()> {
     }
     let data = api.patch(&path, &body).await?;
     ui::success(&format!("Servicio «{}» actualizado.", s(&data, "slug")));
+    if a.trigger.is_some() {
+        report_trigger_change(&data);
+    }
     ctx.out.print(&data, || detail(&data))
+}
+
+/// After a PATCH of `trigger`: what it means now and what Core did with the
+/// shared workflow (`workflow`, only when its triggers changed).
+fn report_trigger_change(data: &Value) {
+    let slug = s(data, "slug");
+    match data["trigger"].as_str() {
+        Some("tag") => ui::info(&format!("«{slug}» ya no despliega con los pushes: fdt create-version <versión> y luego fdt deploy -s {slug} <versión>.")),
+        Some("branch") => ui::info(&format!("«{slug}» vuelve a desplegar la rama {} con cada push (si tiene auto deploy).", s(data, "branch"))),
+        _ => {}
+    }
+    let workflow = &data["workflow"];
+    match workflow["status"].as_str() {
+        Some("committed") => ui::info(&format!(
+            "Core reescribió el workflow en las ramas de la app (commit {}): haz git pull antes de crear una versión, GitHub construye un tag con el workflow del commit etiquetado.",
+            path(workflow, "commit_sha").chars().take(7).collect::<String>()
+        )),
+        Some("pull_request_open") => ui::info(&format!("Pull request con el workflow nuevo: {}. Fusiónalo antes de crear versiones.", s(workflow, "pull_request_url"))),
+        Some("failed") => ui::warn(&format!(
+            "El trigger cambió, pero GitHub no aceptó el workflow nuevo: {} ({}). Reinstálalo con fdt service install-workflow {slug}.",
+            path(workflow, "error.message"),
+            path(workflow, "error.code")
+        )),
+        _ => {}
+    }
 }
 
 /// What deleting a service leaves in its GitHub repo, as the panel says it:

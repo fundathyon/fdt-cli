@@ -1,8 +1,8 @@
 ---
 name: fdt-troubleshoot
-description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), o la persona pregunte "por qué no despliega" o "por qué está caído".
+description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), una versión (tag) no aparezca o no se pueda desplegar, o la persona pregunte "por qué no despliega" o "por qué está caído".
 metadata:
-  version: "0.8.0"
+  version: "0.9.0"
   owner: fundathyon
 ---
 
@@ -113,6 +113,13 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 | `cli.token_forbidden` | nada con un token `fdt_` lo permite (o un `scoped` gestionando tokens) | se hace en el panel o con la sesión |
 | `cli.invalid_token` | token revocado (también en cascada al revocar la sesión que lo creó), caducado o mal formado: exit 3 | la persona crea otro o hace `fdt login` |
 | `cli.invalid_project` | `project_ids` con un id que no es uuid o de otra org (422) | `fdt project list` y usa sus ids |
+| `deploy.trigger_is_tag` | `fdt deploy <svc>` sin versión en un servicio con `trigger: tag`: solo despliega versiones | `fdt versions -s <svc>` y `fdt deploy -s <svc> <versión>` |
+| `deploy.version_not_found` (exit 5) | la versión no tiene imagen: el tag no existe, aún se construye, o se creó sin servicio `tag` | `fdt versions`; ver "Una versión que no aparece" |
+| `deploy.invalid_version` | el nombre queda vacío o con forma de SHA al sanearlo | usa el tag de git o el nombre de `fdt versions` |
+| `deploy.invalid_trigger`, `deploy.invalid_first_deploy` | `--trigger` distinto de `branch`/`tag` / `--first-deploy build` en un servicio `tag` | `--trigger branch|tag`; `--first-deploy image:<versión>` o `none` |
+| `deploy.registry_unavailable` (502), `deploy.registry_not_configured` (503) | `versions`/`deploy <versión>` no pudieron leer el registry | reintenta una vez; si sigue, informa |
+| `deploy.service_deleting` | el servicio se está borrando | `fdt service list` |
+| `fdt.dirty_worktree`, `fdt.commit_not_pushed`, `fdt.version_exists`, `fdt.version_not_buildable` | `create-version` se negó antes de crear el tag | `error.message` y `error.hint`; nada que deshacer |
 | `deploy.service_paused`, `deploy.not_paused` | restart de un pausado / resume de uno activo | `fdt service show tienda-web --json` y elige |
 | (sin error) URL con 502 genérico | el servicio está `paused` (0 contenedores); `fdt status` lo avisa | con permiso, `fdt service resume tienda-web --wait` |
 
@@ -129,6 +136,25 @@ reescribe el workflow: si `diagnose` marca `workflow_trigger`, reinstálalo).
 Antes de redesplegar, confirma con la persona en qué environment está el
 servicio que quiere cambiar: es fácil tocar el de `production` creyendo que
 es el de `dev`.
+
+## Una versión que no aparece o no se despliega
+
+`fdt versions --json` lista las versiones con imagen (`in_use_by` dice dónde
+corre cada una). Si falta la que se creó con `fdt create-version`:
+
+1. ¿La app tiene un servicio con `trigger: tag`? (`fdt service list --json`).
+   Sin él, el workflow no escucha tags y no se construye nada.
+2. ¿El workflow del commit etiquetado escucha tags? GitHub usa el workflow de
+   ese commit: si el tag se creó antes de que Core reescribiera el workflow
+   (al pasar un servicio a `tag`), no construye. La persona hace `git pull` y
+   crea otra versión desde un commit nuevo (los tags no se mueven).
+3. ¿El build del tag falló o sigue? `fdt service diagnose <svc-tag> --json`
+   (`workflow_run`) o el run del tag en GitHub Actions.
+
+Con la versión en la lista, `fdt deploy <versión> --dry-run --json` dice qué
+servicio la recibiría; `deploy.version_not_found` con una versión que sí está
+suele ser otra app (revisa `--app` / el repo). Una versión desplegada en un
+servicio `branch` dura hasta el próximo push a su rama.
 
 ## Un dominio propio que no carga
 

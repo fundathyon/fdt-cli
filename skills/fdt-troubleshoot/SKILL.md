@@ -1,8 +1,8 @@
 ---
 name: fdt-troubleshoot
-description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, o la persona pregunte "por qué no despliega" o "por qué está caído".
+description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), o la persona pregunte "por qué no despliega" o "por qué está caído".
 metadata:
-  version: "0.6.0"
+  version: "0.7.0"
   owner: fundathyon
 ---
 
@@ -92,7 +92,17 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 | `deploy.database_restore_name_taken` | otra base tomó el nombre de la que está en la papelera | `fdt db undelete <base> --name <nuevo>` |
 | `deploy.workflow_missing` | el workflow no está en la rama o no acepta `workflow_dispatch` | fusionar el PR o reinstalar: `fdt service install-workflow <svc> --mode pull_request` |
 | `deploy.subdomain_invalid`, `deploy.slug_reserved`, `deploy.slug_taken` | subdominio de `service create` mal formado, de Foundathyon o en uso | otro subdominio (`--dry-run` muestra la URL final) |
-| `fdt.service_exists` | `service create` de una app que ya tiene servicio | `--if-not-exists` lo devuelve; `fdt service update` lo cambia |
+| `fdt.service_exists` | `service create` de una app que ya tiene servicio | `--if-not-exists` devuelve uno; `fdt service update` lo cambia; otro servicio de la app (otro environment): `fdt-deploy`, "Más servicios de la misma app" |
+| `deploy.service_name_taken` | otro servicio de la organización ya tiene ese nombre (de cualquier environment) | otro nombre (`--name`, o `name` en el cuerpo); no se creó nada |
+| `deploy.app_not_configured` | `POST …/apps/{app}/deploy/services` de una app sin servicio | crea el primero con `fdt service create` |
+| `deploy.environment_required`, `deploy.environment_not_found`, `deploy.environment_requires_project` | falta `environment_id`, no es un environment de un proyecto de la app (o de la base), o se mandó sin proyecto | `fdt api GET /projects/{project}/environments` y usa uno de sus `id` |
+| `deploy.database_name_taken` | `db create` o `db rename` con un nombre que ya es de otra base | `db create`: `--if-not-exists` si es la misma; `db rename`: otro nombre |
+| `deploy.database_unlink_forbidden`, `deploy.database_in_another_project` | una base es de un solo proyecto: no se desliga ni se liga a otro | moverla de environment (`fdt-databases`) o crear otra |
+| `projects.environments.disabled` (exit 4) | la organización no tiene environments activados | trabaja sin environments (todo va en el de por defecto); no reintentes |
+| `projects.environments.name_taken`, `projects.environments.limit_reached` | nombre repetido en el proyecto / ya tiene 100 | otro nombre / informa |
+| `projects.environments.not_empty`, `projects.environments.last_environment` | borrar un environment con recursos / el único del proyecto | mover o borrar antes lo que tiene, con permiso; el último no se borra |
+| `projects.environments.resource_not_in_project` | mover un id que no es un recurso vivo de ese proyecto (no se movió nada) | ids de `fdt service show` / `fdt db show` de ese proyecto |
+| `projects.environments.not_found` (exit 5) | el environment no existe en ese proyecto | `fdt api GET /projects/{project}/environments` |
 | `fdt.<kind>` (`fdt.not_found`, `fdt.ambiguous`, `fdt.confirmation_required`, `fdt.missing_input`, `fdt.usage`) | lo decidió fdt sin llamar a la API | `error.hint` |
 | sin `scope`, 404 y "el gateway no la expone" | la ruta no llegó a Core (`fdt api` con una ruta mal escrita o no publicada) | revisa la ruta; es relativa a …/api/v1 |
 | `deploy.*_not_found` | org/servicio inexistente | exit 5: lista y revisa `--org` |
@@ -103,6 +113,19 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 | `cli.invalid_project` | `project_ids` con un id que no es uuid o de otra org (422) | `fdt project list` y usa sus ids |
 | `deploy.service_paused`, `deploy.not_paused` | restart de un pausado / resume de uno activo | `fdt service show tienda-web --json` y elige |
 | (sin error) URL con 502 genérico | el servicio está `paused` (0 contenedores); `fdt status` lo avisa | con permiso, `fdt service resume tienda-web --wait` |
+
+## Un push que no despliega uno de los servicios
+
+Una app puede tener varios servicios (environments): un build despliega la
+imagen en los servicios que escuchan la rama de la que salió y tienen
+`auto_deploy` encendido. Compara `branch` y `auto_deploy` de
+`fdt service list -p <proyecto> --json` (también `environment_id`): con
+`auto_deploy: false` solo se despliega con `fdt deploy <svc> --wait`; con
+otra rama, `fdt service update <svc> --branch <rama>` (pide permiso; no
+reescribe el workflow: si `diagnose` marca `workflow_trigger`, reinstálalo).
+Antes de redesplegar, confirma con la persona en qué environment está el
+servicio que quiere cambiar: es fácil tocar el de `production` creyendo que
+es el de `dev`.
 
 ## Un dominio propio que no carga
 

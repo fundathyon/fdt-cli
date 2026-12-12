@@ -2537,3 +2537,27 @@ async fn db_rename_surfaces_the_core_errors() {
         assert!(run.error()["hint"].is_string(), "{scope} has a hint");
     }
 }
+
+#[tokio::test]
+async fn database_name_taken_hints_differ_for_rename_and_create() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases/{DB}")))
+        .respond_with(err(409, "deploy.database_name_taken"))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .respond_with(err(409, "deploy.database_name_taken"))
+        .mount(&env.server)
+        .await;
+    let rename = env.run(&["db", "rename", "tienda-pg", "otro"]).await;
+    assert_eq!(rename.error()["scope"], "deploy.database_name_taken", "{}", rename.stderr);
+    let hint = rename.error()["hint"].as_str().unwrap().to_owned();
+    assert!(hint.contains("«otro»") && hint.contains("otro nombre"), "{hint}");
+    assert!(!hint.contains("--if-not-exists"), "{hint}");
+    let create = env.run(&["db", "create", "nueva"]).await;
+    assert_eq!(create.error()["scope"], "deploy.database_name_taken", "{}", create.stderr);
+    assert!(create.error()["hint"].as_str().unwrap().contains("--if-not-exists"));
+}

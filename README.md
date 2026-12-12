@@ -117,9 +117,13 @@ fdt service diagnose tienda-web      # si algo no levanta
   despliega `fdt deploy`.
 - Después, el servicio se nombra por su nombre (el de la app, es decir el del
   repo: `tienda-web`; otro con `--name`) o por su slug (`tienda-web-acme`).
-- **Una app, un servicio**: si la app ya tiene servicio, `create` falla
-  (`fdt.service_exists`, sale con 1: ver Códigos de salida); con `--if-not-exists` lo devuelve, aunque su
-  subdominio lleve sufijo. La salida trae `created` y, al crear, `workflow`
+- **Solo el primer servicio de la app**: si la app ya tiene servicio, `create` falla
+  (`fdt.service_exists`, sale con 1: ver Códigos de salida); con `--if-not-exists` devuelve uno de los suyos, aunque su
+  subdominio lleve sufijo. Core admite varios servicios por app (en el mismo
+  environment del proyecto o en distintos, cada uno con su nombre, rama y
+  `auto_deploy`); `fdt` aún no los crea ni tiene `--environment`: el servicio
+  nace en el environment por defecto del proyecto, y los demás se crean en el
+  panel o con `fdt api` (la skill `fdt-deploy` trae la ruta). La salida trae `created` y, al crear, `workflow`
   (`status`: `pull_request_open`, `committed`, `failed` o `not_installed`).
 - Un token limitado a proyectos puede crear el servicio de una app de su
   proyecto (Core lo autoriza por la app).
@@ -319,8 +323,8 @@ fdt skills add all --from ./skills            # desde una carpeta en vez del bin
 | Skill | Para qué |
 |---|---|
 | `foundathyon` | Punto de entrada: qué es cada producto, qué skill usar y cómo crear una app desde cero |
-| `fdt-basics` | Reglas base: sesión, contexto, `--json`, códigos de salida, permisos |
-| `fdt-deploy` | Llevar un repo de GitHub a producción |
+| `fdt-basics` | Reglas base: sesión, contexto, `--json`, códigos de salida, permisos, environments del proyecto |
+| `fdt-deploy` | Llevar un repo de GitHub a producción, y otros servicios de la misma app en otros environments |
 | `fdt-databases` | Crear una base de datos (Postgres o MongoDB), conectarla a un servicio, backups y papelera |
 | `fdt-domains` | Servir servicios en un dominio propio: rutas, registros DNS, estados y comprobación |
 | `fdt-org` | Plan, consumo y cuotas, miembros y tokens para CI |

@@ -1,8 +1,8 @@
 ---
 name: fdt-basics
-description: Reglas base para operar la infraestructura de una organización en Foundathyon con el CLI `fdt` (proyectos, servicios, deploys, logs, variables, bases de datos). Actívala siempre que la persona pida desplegar, ver el estado o los logs de un servicio, cambiar variables de entorno, crear o conectar una base de datos, o cualquier cosa de Foundathyon, aunque no diga "fdt". Cubre comprobar sesión y contexto, --json, códigos de salida, niveles de token y qué nunca hacer sin permiso explícito.
+description: Reglas base para operar la infraestructura de una organización en Foundathyon con el CLI `fdt` (proyectos y sus environments, servicios, deploys, logs, variables, bases de datos). Actívala siempre que la persona pida desplegar, ver el estado o los logs de un servicio, cambiar variables de entorno, crear o conectar una base de datos, ver o cambiar los environments de un proyecto (production, dev, staging), o cualquier cosa de Foundathyon, aunque no diga "fdt". Cubre comprobar sesión y contexto, --json, códigos de salida, niveles de token y qué nunca hacer sin permiso explícito.
 metadata:
-  version: "0.7.0"
+  version: "0.8.0"
   owner: fundathyon
 ---
 
@@ -36,7 +36,9 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
   `FDT_TOKEN`. **Nunca** le pidas que pegue un token en el chat.
 - Sin organización activa: `fdt use <org>` o `--org <org>` en cada comando.
 - Si `fdt context` no muestra proyecto o servicio y el repo es el de la tarea:
-  `fdt link --project <p> --service <s>` (escribe `.fdt.toml`).
+  `fdt link --project <p> --service <s>` (escribe `.fdt.toml`). `.fdt.toml`
+  guarda un solo servicio: si la app del repo tiene varios (uno por
+  environment, por ejemplo), nombra el que toca con `-s` en cada comando.
 
 ## Siempre
 
@@ -65,7 +67,7 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
 | Código | Significa | Qué hacer |
 |---|---|---|
 | 0 | bien | seguir |
-| 1 | error de API o de red (`kind`: `api`, `network`), o un conflicto con lo que ya existe (`fdt.service_exists`, `deploy.slug_taken`) | lee `error.message`; reintenta una vez |
+| 1 | error de API o de red (`kind`: `api`, `network`), o un conflicto con lo que ya existe (`fdt.service_exists`, `deploy.slug_taken`, `deploy.service_name_taken`, los 409 de `projects.environments.*`) | lee `error.message`; reintenta una vez |
 | 2 | uso incorrecto: falta un flag, nombre ambiguo, falta `--confirm` | corrige los flags; `error.hint` dice cuál |
 | 3 | sin sesión | pide a la persona `fdt login` / `FDT_TOKEN` |
 | 4 | sin permiso (`forbidden`; `error.scope` `cli.token_level`, `cli.token_scope` o `cli.token_forbidden`) | `error.hint` dice qué nivel o alcance falta; mira `fdt whoami --json` y "Niveles de token" |
@@ -79,10 +81,10 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
 `fdt whoami --json` → `token.level`:
 
 - `read`: solo lee lo que no es secreto (status, logs, `env list`, `deploys`, `db list|show`, `db credentials` sin `--reveal`, `db backups list`, `domains list|show`).
-- `deploy`: además `deploy`, `redeploy`, `env set|unset|import`, `service update` y las credenciales de bases (`db credentials --reveal`, `db url --reveal`, `env set --from-db`). No crea ni borra recursos, ni hace `rollback`, `service restart|pause|resume` o `service install-workflow` (esos piden `admin`).
+- `deploy`: además `deploy`, `redeploy`, `env set|unset|import`, `service update` y las credenciales de bases (`db credentials --reveal`, `db url --reveal`, `env set --from-db`). No crea ni borra recursos (tampoco environments: ni los crea, renombra o borra, ni mueve recursos entre ellos), ni hace `rollback`, `service restart|pause|resume` o `service install-workflow` (esos piden `admin`).
 - `admin`: todo lo que puede su dueño en esa org (también `domains add|routes set|verify|remove`, `db backups create|restore|delete|policy`, `db undelete`), y las lecturas con secretos de la org (invitaciones, tokens del registry, secretos de CI, credenciales de apps de Accounts o Cronify).
 - Si `error.message` dice "needs a token of level X", `error.hint` ya trae el `--level X` que hace falta.
-- `token.kind` = `session` (login de una persona) vale en todas sus orgs; `scoped` solo en la suya y quizá solo en ciertos proyectos (`project_ids`). Un token limitado a proyectos ve los listados filtrados (stderr lo avisa) y no puede crear proyectos ni bases, ni ver miembros, dominios o la papelera (exit 4, `cli.token_scope`); sí el servicio de una app de su proyecto. Un `show` que no encuentra algo avisa de que puede existir fuera de su alcance.
+- `token.kind` = `session` (login de una persona) vale en todas sus orgs; `scoped` solo en la suya y quizá solo en ciertos proyectos (`project_ids`; un token de proyecto vale en todos los environments de ese proyecto: no se limita a uno). Un token limitado a proyectos ve los listados filtrados (stderr lo avisa) y no puede crear proyectos ni bases, ni ver miembros, dominios o la papelera (exit 4, `cli.token_scope`); sí el servicio de una app de su proyecto. Un `show` que no encuentra algo avisa de que puede existir fuera de su alcance.
 
 Ante un 403 / exit 4: no intentes otra ruta ni `fdt api` para saltarlo. Di qué
 nivel hace falta y que la persona cree un token con `fdt token create <nombre>
@@ -97,6 +99,63 @@ la que estás usando, exige `--confirm` (pide permiso antes). `fdt logout`
 revoca solo la sesión. Un token
 `scoped` no lista tokens, pero puede revocarse a sí mismo por id
 (`fdt token revoke <token.id de fdt whoami>`).
+
+## Environments
+
+Organización → proyecto → **environment** (`production`, `dev`, `staging`…)
+→ recursos: servicios de deploy, bases de datos y servicios de Accounts y
+Cronify. Cada proyecto tiene uno por defecto; los proyectos que ya existían
+tienen `production` con todo lo suyo. No son los environments de GitHub, y no
+hay promover ni comparar: cada environment es independiente. Los environments
+de una organización comparten red: conecta cada servicio a la base de su
+environment.
+
+`fdt` aún no tiene `--environment` ni comandos `fdt environment …`: se usan
+estas rutas con `fdt api` (o el panel). `{project}` es el proyecto de
+`.fdt.toml`; sin él, pon el `id` de `fdt project show <proyecto> --json`.
+`fdt api` imprime la respuesta entera de Core: los datos van en `data`.
+
+```sh
+fdt api GET /projects/{project}/environments   # data.enabled y data.environments[] (el de por defecto primero)
+```
+
+- Cada environment: `id`, `name`, `slug`, `is_default` y `resources`
+  (`deploy_service_ids`, `database_ids`, `service_ids` de Accounts y
+  Cronify). Un servicio dice el suyo en `environment_id`
+  (`fdt service show <svc> --json`); una base, solo por estar en
+  `database_ids` de un environment.
+- `data.enabled: false`: la organización no tiene environments activados.
+  Todo está en el de por defecto y funciona como siempre; crear, renombrar,
+  borrar o mover responde 403 `projects.environments.disabled`. No lo
+  intentes: díselo a la persona y sigue sin environments.
+- Si `fdt api` responde 404 sin `scope` ("el gateway no la expone"), esa API
+  aún no publica la ruta: hazlo en el panel.
+
+Cambios (token `admin` y rol owner/admin o permiso manage del proyecto; con
+`read` o `deploy`, exit 4 `cli.token_level`). Pide permiso nombrando el
+environment:
+
+```sh
+fdt api POST /projects/{project}/environments -d '{"name":"staging"}'                  # 201; data = el environment
+fdt api PATCH /projects/{project}/environments/<env-id> -d '{"name":"qa"}'             # renombrar (cambia el slug)
+fdt api PATCH /projects/{project}/environments/<env-id> -d '{"is_default":true}'      # hacerlo el de por defecto
+fdt api PUT /projects/{project}/environments/<env-id>/resources -d '{"deploy_service_ids":["<svc-id>"],"database_ids":["<db-id>"]}'   # mover aquí
+fdt api DELETE /projects/{project}/environments/<env-id>                               # solo si está vacío
+fdt api DELETE /projects/{project}/environments/<env-id> -q new_default_id=<otro-id>  # si era el de por defecto
+```
+
+- Nombre: 1-63 caracteres con alguna letra o dígito; único en el proyecto
+  (409 `projects.environments.name_taken`); hasta 100 por proyecto (409
+  `projects.environments.limit_reached`). `is_default: false` no vale (422):
+  el de por defecto se cambia eligiendo otro.
+- Mover: los ids tienen que ser recursos vivos del proyecto (si uno no lo es,
+  no se mueve nada: 422 `projects.environments.resource_not_in_project`);
+  salen del environment donde estaban. Devuelve el environment con sus
+  `resources`.
+- Borrar: con algo dentro, 409 `projects.environments.not_empty` (mueve o
+  borra antes lo que tenga, con permiso); el último del proyecto no se borra
+  (409 `projects.environments.last_environment`). Sin `new_default_id`, el
+  de por defecto pasa al más antiguo que quede.
 
 ## Seguridad: reglas que no se negocian
 
@@ -132,8 +191,10 @@ revoca solo la sesión. Un token
 5. **Lo que no existe**: `logs -f` (en vivo), descargar un backup o
    restaurarlo en otra base, activar el acceso público de una base, desplegar un commit concreto
    (`deploy` usa la cabeza de la rama; para volver a una imagen anterior está
-   `fdt rollback --tag|--digest|--to`). No los simules con `fdt api` a ciegas;
-   dile a la persona que hoy no se puede.
+   `fdt rollback --tag|--digest|--to`), elegir el environment en un comando
+   de `fdt` (no hay `--environment`: usa las rutas de "Environments"), y
+   promover o comparar environments (no existe ni en la API). No los simules
+   con `fdt api` a ciegas; dile a la persona que hoy no se puede.
 
 ## Recetas cortas
 

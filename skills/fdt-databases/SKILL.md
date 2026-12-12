@@ -2,7 +2,7 @@
 name: fdt-databases
 description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente; también backups (manuales, programados, restaurar) y la papelera de bases borradas. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, migraciones contra la base de producción, un backup o respaldo, restaurar datos, o recuperar una base borrada. Explica URL interna vs pública.
 metadata:
-  version: "0.4.0"
+  version: "0.4.1"
   owner: fundathyon
 ---
 
@@ -31,7 +31,7 @@ fdt env list -s tienda-web --json                      # DATABASE_URL aparece en
 - `--wait` (por defecto hasta 10 min) termina con `data.status` = `ready`. `failed` → exit 1 con `error.message`; `timeout` → `fdt db show tienda-pg --json` y espera, no recrees.
 - Nombre: 3-32, `a-z0-9-`. Motor: `postgres` (por defecto) o `mongo`, si la organización lo ofrece (`engines` en `fdt db list --json`; si no, exit 2 antes de enviar). `--db-name` / `--db-user` eligen el nombre interno y el usuario (por defecto `fd_<org>_<nombre>`).
 - `--wait` que agota `--timeout` sale con 8: la base sigue creándose.
-- Si la base ya existe sin proyecto: `fdt db link tienda-pg --project tienda` (`db unlink` la saca; la base sigue existiendo).
+- Si la base ya existe sin proyecto: `fdt db link tienda-pg --project tienda` (una base pertenece a un solo proyecto y no sale de él: `db link` falla con `deploy.database_in_another_project` si ya es de otro, y `db unlink` está obsoleto y Core lo rechaza con `deploy.database_unlink_forbidden`; para quitarla, `fdt db delete`; para cambiar el nombre, `fdt db rename <base> <nombre>`).
 - `--from-db` guarda la cadena como **secreto** y nunca la imprime. Con `--dry-run` no lee la contraseña (vale con un token `read` y no deja lectura de secreto en la auditoría).
 
 ### MongoDB

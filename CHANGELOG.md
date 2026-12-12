@@ -5,6 +5,9 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+- `fdt db unlink` queda obsoleto y oculto de la ayuda y del árbol de comandos: una base pertenece a su proyecto y Core responde 409 `deploy.database_unlink_forbidden` al quitársela (el subcomando sigue ahí para bases antiguas en varios proyectos). Pistas nuevas para `deploy.database_unlink_forbidden` (muévela de environment o bórrala con `fdt db delete`), `deploy.database_in_another_project` y `deploy.database_name_invalid`. `fdt db link` dice que solo vale para bases sin proyecto. `fdt-databases` (0.4.1) lo explica ([#28](https://github.com/fundathyon/fdt-cli/pull/28)).
+- Comando nuevo `fdt db rename <base> <nombre-nuevo>` (`--dry-run`): cambia solo el nombre de la base, sin tocar host, usuario ni credenciales. Necesita el `PATCH /deploy/databases/:id` de Core ([#28](https://github.com/fundathyon/fdt-cli/pull/28)).
+
 ## [0.2.1] - 2026-12-11
 
 - `fdt service delete` ya no manda quitar el workflow ni el secreto del repo cuando la app tiene otros servicios: los siguen usando (Core reescribe el workflow sin el servicio borrado). `github_leftovers.remove` sale vacío y trae `shared_with` (cuántos servicios más tiene la app); si GitHub rechaza el commit del workflow (`data.workflow.status` `failed`), avisa. Con el último servicio de la app, todo igual que antes. Necesita el borrado de Core 1.80.0 para que el workflow se reescriba ([fundathyon/core#202](https://github.com/fundathyon/core/pull/202)); contra un Core anterior solo cambia el aviso. `fdt-deploy` (0.7.2) lo explica ([#26](https://github.com/fundathyon/fdt-cli/pull/26)).

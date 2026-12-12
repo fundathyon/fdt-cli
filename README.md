@@ -216,7 +216,7 @@ contexto sin llamar a la API; `fdt doctor` comprueba todo.
 | `fdt db list\|show\|create\|delete` | Bases Postgres y MongoDB (`--engine` se comprueba contra los motores que ofrece la organización; `--backups-every 1d --backup-copies 7` los programa desde el principio) |
 | `fdt db url --reveal` · `credentials [--reveal]` | Contraseña y cadenas: solo con `--reveal` (`url` sin él sale con 2) |
 | `fdt db set-credentials` | Cambia usuario/contraseña de Postgres o MongoDB (`--password-stdin\|--password-from-env`, `--confirm`) |
-| `fdt db link\|unlink\|connect` | Base en un proyecto; abrir `psql`/`mongosh` |
+| `fdt db link\|rename\|connect` | Poner en un proyecto una base que no tiene ninguno (una base pertenece a un solo proyecto y no sale de él: muévela de environment o bórrala); cambiar su nombre (`rename <base> <nombre>`); abrir `psql`/`mongosh` |
 | `fdt db backups list\|create\|restore\|delete\|policy` | Backups: listar con la programación y los límites del plan, sacar uno (`--wait`), restaurar sobre la misma base (`--confirm <base>`, `--wait`), borrar (`--confirm <id>`) y programar (`--enable --every 1d --copies 7`, `--disable`) |
 | `fdt db trash` · `undelete` | Bases borradas en la papelera (24 h) y recuperarlas con el mismo host y credenciales (`--name` si otra tomó su nombre) |
 | `fdt api <MÉTODO> <ruta>` | Llamada cruda autenticada (como `gh api`); `{org}`, `{project}`, `{service}` se rellenan. Con un error HTTP stdout queda vacío y el cuerpo va en `error.details.body` |

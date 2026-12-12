@@ -345,6 +345,23 @@ pub async fn link(ctx: &Ctx, query: String, project: Option<String>, dry: bool, 
     ctx.out.print(&out, String::new)
 }
 
+pub async fn rename(ctx: &Ctx, query: String, new_name: String, dry: bool) -> Result<()> {
+    let new_name = new_name.trim().to_string();
+    if new_name.is_empty() {
+        return Err(fail(Kind::Usage, "Indica el nombre nuevo de la base."));
+    }
+    let (api, org) = super::org_api(ctx).await?;
+    let db = resolve::database(&api, &org.id, &query).await?;
+    let path = format!("{}/{}", databases_path(&org.id), enc(&resolve::id(&db)));
+    let body = json!({"name": new_name});
+    if dry {
+        return dry_run(ctx, "db rename", "PATCH", &path, Some(body));
+    }
+    let data = api.patch(&path, &body).await?;
+    ui::success(&format!("Base «{}» renombrada a «{}».", s(&db, "name"), new_name));
+    ctx.out.print(&data, String::new)
+}
+
 pub async fn connect(ctx: &Ctx, query: String) -> Result<()> {
     if !ui::tty() {
         return Err(fail(Kind::Usage, "fdt db connect abre un cliente interactivo: necesita una terminal. Para scripts usa fdt db url --public."));

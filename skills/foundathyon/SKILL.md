@@ -1,8 +1,8 @@
 ---
 name: foundathyon
-description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica qué es cada producto (Deploy, dominios propios, bases de datos con backups, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
+description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica cómo se organiza (organización, proyecto, environments como production o dev) y qué es cada producto (Deploy, dominios propios, bases de datos con backups, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   owner: fundathyon
 ---
 
@@ -15,14 +15,22 @@ de usarla: la persona pide en lenguaje natural y tú ejecutas `fdt`.
 ## Mapa
 
 ```
-Organización (plan, miembros, tokens)          → skill fdt-org
-├── Dominios propios (acme.com → servicios)    → skill fdt-domains
+Organización (plan, miembros, tokens)            → skill fdt-org
+├── Dominios propios (acme.com → servicios)      → skill fdt-domains
 └── Proyecto
-    ├── Servicio de deploy (app de un repo)    → skill fdt-deploy (y fdt-troubleshoot)
-    ├── Base de datos Postgres o MongoDB       → skill fdt-databases (también backups y papelera)
-    └── App de Accounts (usuarios y login)     → skill accounts-integration (escribir el código)
-                                                 la app se crea y configura en el panel
+    └── Environment (production, dev, staging…)  → fdt-basics, "Environments"
+        ├── Servicio de deploy (de un repo)      → skill fdt-deploy (y fdt-troubleshoot)
+        ├── Base de datos Postgres o MongoDB     → skill fdt-databases (también backups y papelera)
+        └── App de Accounts (usuarios y login)   → skill accounts-integration (escribir el código)
+            y Cronify                              se crean y configuran en el panel
 ```
+
+Cada proyecto tiene un environment por defecto (`production` en los que ya
+existían) y lo que `fdt` crea va ahí. Una app (repo) puede tener varios
+servicios, uno por environment o varios en el mismo; una base es de un solo
+proyecto y un solo environment. Los environments son independientes (no hay
+promover ni comparar) y no son los de GitHub. Si la organización no los tiene
+activados, todo vive en el de por defecto y se trabaja como siempre.
 
 Reglas comunes a todo (sesión, `--json`, códigos de salida, permisos y qué no
 hacer nunca): skill `fdt-basics`. Léela antes de ejecutar cualquier `fdt`.
@@ -37,6 +45,7 @@ hacer nunca): skill `fdt-basics`. Léela antes de ejecutar cualquier `fdt`.
 | Backups de una base, restaurar datos, recuperar una base borrada | `fdt-databases` |
 | "Pon mi dominio", `app.midominio.com`, HTTPS en su dominio, `/api` a otro servicio, un dominio que no carga | `fdt-domains` |
 | Usuarios, registro, login, OAuth, roles: el código de la app (signup, signin, refresh, middleware) | `accounts-integration` |
+| Un environment nuevo (`dev`, `staging`), ver qué hay en cada uno, mover algo de environment | `fdt-basics` ("Environments"); el servicio de otro environment, `fdt-deploy` |
 | Plan, consumo, cuotas (exit 6, también `quota.custom_domains_exceeded`), miembros, tokens para CI | `fdt-org` |
 
 ## Antes de empezar

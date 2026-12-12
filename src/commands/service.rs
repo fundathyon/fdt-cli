@@ -295,7 +295,7 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         let mut f = Failure::new(
             Kind::Error,
             format!(
-                "La app {repo} ya tiene el servicio «{}» ({}): una app tiene un solo servicio.",
+                "La app {repo} ya tiene el servicio «{}» ({}): fdt service create solo crea el primero (los demás, en el panel o con fdt api).",
                 s(existing, "slug"),
                 s(existing, "url")
             ),

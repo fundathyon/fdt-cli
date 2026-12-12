@@ -345,6 +345,18 @@ pub async fn link(ctx: &Ctx, query: String, project: Option<String>, dry: bool, 
     ctx.out.print(&out, String::new)
 }
 
+/// The generic hint of `deploy.database_name_taken` is for `db create`
+/// (`--if-not-exists`), which means nothing to a rename: say to pick another name.
+fn rename_taken_hint(error: anyhow::Error, new_name: &str) -> anyhow::Error {
+    match crate::failure::failure_of(&error) {
+        Some(f) if f.scope.as_deref() == Some("deploy.database_name_taken") => f
+            .clone()
+            .hint(format!("otra base ya se llama «{new_name}»: elige otro nombre (fdt db list muestra los que hay)"))
+            .into(),
+        _ => error,
+    }
+}
+
 pub async fn rename(ctx: &Ctx, query: String, new_name: String, dry: bool) -> Result<()> {
     let new_name = new_name.trim().to_string();
     if new_name.is_empty() {
@@ -357,7 +369,7 @@ pub async fn rename(ctx: &Ctx, query: String, new_name: String, dry: bool) -> Re
     if dry {
         return dry_run(ctx, "db rename", "PATCH", &path, Some(body));
     }
-    let data = api.patch(&path, &body).await?;
+    let data = api.patch(&path, &body).await.map_err(|e| rename_taken_hint(e, &new_name))?;
     ui::success(&format!("Base «{}» renombrada a «{}».", s(&db, "name"), new_name));
     ctx.out.print(&data, String::new)
 }

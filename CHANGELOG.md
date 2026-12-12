@@ -5,6 +5,8 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+- Skills al día con los environments por proyecto (organización → proyecto → environment → recursos): `fdt-basics` (0.8.0) explica el modelo, `enabled: false` y las rutas de environments por `fdt api` (listar, crear, renombrar, cambiar el de por defecto, mover recursos, borrar) con sus errores; `fdt-deploy` (0.8.0), varios servicios por app (otro environment u otra rama, `auto_deploy` por servicio) con `POST …/apps/{app}/deploy/services`; `fdt-databases` (0.5.0), el environment de una base y cómo moverla; `fdt-org` (0.3.0), cuotas y tokens en todos los environments; `fdt-troubleshoot` (0.7.0), los scopes nuevos y un push que no despliega un servicio; `foundathyon` (0.3.0), el mapa. `fdt` aún no tiene `--environment`. `fdt db rename` ante `deploy.database_name_taken` pide elegir otro nombre en vez de sugerir `--if-not-exists`, y `fdt service create` ya no dice que una app tiene un solo servicio ([#30](https://github.com/fundathyon/fdt-cli/pull/30)).
+
 ## [0.2.2] - 2026-12-12
 
 - `fdt db unlink` queda obsoleto y oculto de la ayuda y del árbol de comandos: una base pertenece a su proyecto y Core responde 409 `deploy.database_unlink_forbidden` al quitársela (el subcomando sigue ahí para bases antiguas en varios proyectos). Pistas nuevas para `deploy.database_unlink_forbidden` (muévela de environment o bórrala con `fdt db delete`), `deploy.database_in_another_project` y `deploy.database_name_invalid`. `fdt db link` dice que solo vale para bases sin proyecto. `fdt-databases` (0.4.1) lo explica ([#28](https://github.com/fundathyon/fdt-cli/pull/28)).

@@ -1,9 +1,9 @@
 ---
 name: fdt-deploy
-description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo. Para redeploys de un servicio ya vivo basta fdt-basics.
+description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo, o pida otro servicio de la misma app en otro environment (dev, staging) o con otra rama. Para redeploys de un servicio ya vivo basta fdt-basics.
 argument-hint: "[dockerize]"
 metadata:
-  version: "0.7.2"
+  version: "0.8.0"
   owner: fundathyon
 ---
 
@@ -181,6 +181,9 @@ fdt link --project tienda -s tienda-web      # .fdt.toml; lo demás ya no necesi
   `data.slug` de la respuesta.
 - Al servicio se le llama luego por su **nombre** (el de la app: el nombre del
   repo, `tienda-web`; cámbialo con `--name`) o por su **slug** (`tienda-web-acme`).
+  El nombre es único entre los servicios de la organización: si otro ya lo
+  usa, Core responde 409 `deploy.service_name_taken` y no crea nada; elige
+  otro con `--name`.
 - Subdominio: `a-z0-9-`, sin guion en los extremos (exit 2 `deploy.subdomain_invalid`
   antes de llamar a la API). Nombres como `api` o `admin` son de Foundathyon, pero el argumento es solo un prefijo y el resultado lleva el sufijo de la organización (`api-acme`), así que no chocan.
 - Por defecto: `--port 3000`, `--memory 256` (alias `--size`; 256 es el máximo
@@ -196,8 +199,16 @@ fdt link --project tienda -s tienda-web      # .fdt.toml; lo demás ya no necesi
   `git pull`. `data.workflow.status` dice qué pasó.
 - `--no-auto-deploy`: el workflow no corre en cada push a la rama; solo con `fdt deploy`.
 - Monorepo: `--dockerfile <ruta>` y `--build-context <carpeta>`.
-- Una app tiene un solo servicio: si ya existe, `create` sale con 1
-  (`fdt.service_exists`: conflicto con lo existente, no uso incorrecto); con `--if-not-exists` lo devuelve (`created: false`).
+- Environment: el servicio nace en el environment **por defecto** del
+  proyecto (`production` en los proyectos que ya existían); `service create`
+  no tiene `--environment`. Para otro environment, crea el primero y muévelo
+  (ver "Más servicios de la misma app"), o crea ahí el segundo.
+- `fdt service create` solo crea el **primer** servicio de la app: si ya
+  tiene alguno, sale con 1 (`fdt.service_exists`: conflicto con lo
+  existente, no uso incorrecto); con `--if-not-exists` devuelve uno de los
+  suyos (`created: false`; si tiene varios, confirma cuál con
+  `fdt service list -p <proyecto> --json`). Los demás servicios de la app,
+  con la sección "Más servicios de la misma app".
 - Estado inicial: `awaiting_first_deploy`.
 - exit 6 `quota.deploy.services|service_memory|memory`: para e informa (ver `fdt-basics`).
 
@@ -286,6 +297,67 @@ key y `ACCOUNTS_BASE_URL`, guárdalos con `fdt env set`, y que ella guarde la
 secret key con `fdt env set ACCOUNTS_SECRET_KEY --secret -s <servicio>` en su
 terminal (nunca en el frontend ni por el chat). El código, con la skill
 `accounts-integration`.
+
+## Más servicios de la misma app (environments)
+
+Una app (un repo) puede tener varios servicios, en el mismo environment del
+proyecto o en distintos (`production`, `dev`…; ver "Environments" en
+`fdt-basics`). Comparten el repositorio de imágenes, el Dockerfile y el build
+context, el secreto `FOUNDATHYON_REGISTRY_TOKEN` y un solo workflow. Cada
+servicio tiene lo suyo: nombre (único en la organización), subdominio, rama,
+puerto, memoria, variables y `auto_deploy`. Un push a una rama despliega los
+servicios que escuchan esa rama con `auto_deploy` encendido; uno con
+`auto_deploy` apagado solo se despliega con `fdt deploy <svc>`
+(`fdt service update <svc> --auto-deploy false|true`, `--branch <rama>`).
+
+`fdt service create` no crea el segundo (sale con `fdt.service_exists`). Con
+permiso de la persona y token `admin`, usa la ruta del panel:
+
+```sh
+fdt service show tienda-web --json                 # app_id y environment_id del servicio que ya existe
+fdt api GET /projects/{project}/environments      # data.enabled y el id del environment de destino
+fdt org usage --json                               # cada servicio cuenta en la cuota
+fdt api POST /organizations/{org}/apps/<app_id>/deploy/services \
+  -d '{"environment_id":"<env-id>","name":"tienda-web-dev","branch":"develop","health_path":"/health"}'
+fdt env set NODE_ENV=development -s tienda-web-dev   # sus variables; los secretos, como en el paso 4
+fdt deploy tienda-web-dev --wait --timeout 15m --json
+```
+
+- Con `data.enabled: false` la organización no tiene environments
+  activados y trabaja como antes (un servicio por app): no crees un segundo
+  servicio por la API; díselo a la persona.
+- `environment_id` y `name` son obligatorios (400 `deploy.environment_required`
+  / `deploy.invalid_name`). El environment tiene que ser de un proyecto de la
+  app (404 `deploy.environment_not_found`). Nombre repetido: 409
+  `deploy.service_name_taken`. Si la app aún no tiene servicio: 409
+  `deploy.app_not_configured` (usa `fdt service create`).
+- Opcionales: `subdomain` (sin él sale del nombre, `<nombre>-<sufijo>`; si
+  está en uso Core pone 8 letras al azar; uno elegido y en uso es 409
+  `deploy.slug_taken`), `branch` (por defecto la del repo), `port` y
+  `memory_mb` (por defecto los del primer servicio), `health_path` (no se
+  hereda: sin él no hay healthcheck), `auto_deploy`. `dockerfile_path` y
+  `build_context` son de la app: cambiarlos aquí los cambia en todos sus
+  servicios; no los mandes salvo que la persona lo pida. No pongas secretos
+  en el cuerpo (`env`): fíjalos después con `fdt env set`.
+- `first_deploy`: sin él (`{"mode":"none"}`) el servicio espera su primer
+  deploy (fija las variables y luego `fdt deploy`); `{"mode":"build"}` lanza
+  el workflow en su rama; `{"mode":"image","image":"<tag o sha256:…>"}`
+  despliega sin build una imagen que ya está en el repositorio de la app
+  (404 `deploy.image_not_found` si no está, y no crea nada).
+- Core instala el workflow en la rama del servicio con el modo del primer
+  servicio: con `commit`, haz `git pull`. La respuesta trae `data.service`
+  (`slug`, `url`), `data.workflow` y `data.first_deploy` (`status`: `none`,
+  `queued`, `dispatched` o `failed` con `error`; un fallo ahí no borra el
+  servicio).
+- Si `fdt api` responde 404 sin `scope` ("el gateway no la expone"), esa API
+  aún no publica la ruta: la persona lo crea en el panel (proyecto →
+  environment → nuevo servicio).
+
+Mover un servicio que ya existe a otro environment (no cambia su URL ni sus
+variables):
+`fdt api PUT /projects/{project}/environments/<env-id>/resources -d '{"deploy_service_ids":["<id de fdt service show>"]}'`.
+No hay promover entre environments: cada servicio se despliega por su rama o
+con `fdt deploy`.
 
 ## Si ya existe
 

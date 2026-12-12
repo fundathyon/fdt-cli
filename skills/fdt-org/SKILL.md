@@ -2,7 +2,7 @@
 name: fdt-org
 description: La organización de Foundathyon con `fdt`: plan, consumo y cuotas (`fdt org usage`), miembros, y tokens para agentes y CI (`fdt token`). Actívala cuando la persona pregunte cuánto lleva usado, qué incluye su plan, por qué algo falla con `quota.*` o exit 6, quién está en la organización, o pida un token para GitHub Actions, otro agente o un script.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   owner: fundathyon
 ---
 
@@ -32,6 +32,10 @@ bloque por producto. Cada contador es `{used, limit, over, overage_allowed, limi
 
 `deploy.custom_domains` son los dominios propios: Free 0, Starter 1, Pro 5,
 Enterprise sin límite (`-1`). Con `limit: 0` la función no está en el plan.
+
+Las cuotas son de la organización: los servicios y bases de todos los
+environments de todos los proyectos (`production`, `dev`…) suman en el mismo
+contador. Un servicio más por environment es un servicio más del plan.
 
 Al responder "¿cuánto llevo?" resume solo lo que la persona usa (lo que tiene
 `used > 0` o está cerca del límite), con `used / limit`, y di el plan y el periodo.
@@ -86,6 +90,12 @@ fdt token revoke ci-tienda    # revocar uno (una sesión exige --confirm)
   cambiar variables (lo normal en CI), `admin` solo si hay que crear o borrar
   recursos o leer credenciales de Accounts.
 - Alcance: `-p <proyecto>` (se repite) para que no vea el resto de la organización.
+  Vale en todos los environments de ese proyecto: no hay token limitado a un
+  environment (si la persona pide uno solo para `dev`, dile que hoy no
+  existe).
+- Environments: un token `deploy` despliega y cambia variables en cualquier
+  environment de su proyecto, pero no crea, renombra ni borra environments ni
+  mueve recursos entre ellos (403 `cli.token_level`): eso pide `admin`.
 - Caducidad corta (`--expires-in-days`, 1 a 365).
 - Escríbelo con `--output <archivo>` (permisos 0600), nunca con `--reveal` en
   tu propio contexto. En GitHub, la persona lo guarda como secreto

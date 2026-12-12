@@ -2,7 +2,7 @@
 name: fdt-basics
 description: Reglas base para operar la infraestructura de una organización en Foundathyon con el CLI `fdt` (proyectos y sus environments, servicios, deploys, logs, variables, bases de datos). Actívala siempre que la persona pida desplegar, ver el estado o los logs de un servicio, cambiar variables de entorno, crear o conectar una base de datos, ver o cambiar los environments de un proyecto (production, dev, staging), o cualquier cosa de Foundathyon, aunque no diga "fdt". Cubre comprobar sesión y contexto, --json, códigos de salida, niveles de token y qué nunca hacer sin permiso explícito.
 metadata:
-  version: "0.10.0"
+  version: "0.10.1"
   owner: fundathyon
 ---
 
@@ -61,6 +61,7 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
 - Al reintentar un `create`: `--if-not-exists` (devuelve el existente, no duplica; si hay varios con ese nombre, exit 2 con los candidatos).
 - Esperar es explícito: `deploy --wait --timeout 15m`, `redeploy|rollback|service resume --wait`, `env set|unset|import --wait` (espera el reinicio `env_change` si lo hay), `db create|undelete --wait`, `db backups create|restore --wait`, `domains verify --wait`. `service restart` no tiene `--wait`: la API no dice cuándo vuelve a responder; si necesitas esperar, `fdt redeploy --wait`.
 - `fdt deploy` despliega la **cabeza de la rama**; `fdt redeploy` repite la **imagen que corre ahora** (después de un `rollback`, la del rollback; lo avisa y su `--dry-run` trae `data.image` y `data.newer_image`). Para volver a la última tras un rollback: `fdt deploy <svc> --wait`.
+- Un deployment `queued` con `waiting_reason: "org_concurrency_limit"` espera a que termine otro deploy de la organización (límite de deploys simultáneos del plan): no falló y arranca solo; `deploys`, `service list|show` y `status` lo muestran como «en cola (límite de la organización)». No lo relances (skill `fdt-troubleshoot`).
 - Un servicio `paused` tiene 0 contenedores y su URL responde un 502 genérico: `status`, `service list|show` y `logs` lo avisan por stderr. Se reanuda con `fdt service resume <svc> --wait` (pide permiso).
 - Nada imprime una contraseña o un token sin `--reveal` (`db url`, `db credentials`, `token create`, `service rotate-registry-token`, `accounts credentials`, `accounts keys create|rotate`).
 

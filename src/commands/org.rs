@@ -70,13 +70,50 @@ fn limit_rows(prefix: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
     }
 }
 
+/// Friendlier names for some usage rows.
+fn label(key: &str) -> String {
+    match key {
+        "deploy.concurrent_deploys" => "Deploys simultáneos".to_owned(),
+        _ => key.to_owned(),
+    }
+}
+
+/// The rows of `fdt org usage`: every `{used, limit}` of the usage and, from
+/// `GET …/deploy/limits` (Null if it could not be read), the deploys waiting
+/// in the queue and how many images per repository the plan keeps. A row
+/// only appears when Core sends its value.
+pub fn usage_rows(data: &Value, limits: &Value) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    limit_rows("", data, &mut rows);
+    let queued = limits["queued_deploys"].as_i64().filter(|n| *n > 0);
+    for row in &mut rows {
+        if row[0] == "deploy.concurrent_deploys"
+            && let Some(n) = queued
+        {
+            row[1] = format!("{} (+{n} en cola)", row[1]);
+        }
+        row[0] = label(&row[0]);
+    }
+    if let Some(n) = limits["image_retention"].as_i64() {
+        let limit = if n < 0 { "todas".to_owned() } else { n.to_string() };
+        rows.push(vec!["Imágenes por repositorio".to_owned(), "-".to_owned(), limit]);
+    }
+    rows
+}
+
 pub async fn usage(ctx: &Ctx, query: Option<String>) -> Result<()> {
     let api = ctx.api()?;
     let org = target(ctx, &api, query).await?;
-    let data = api.get(&format!("/organizations/{}/usage", enc(&org.id))).await?;
+    let mut data = api.get(&format!("/organizations/{}/usage", enc(&org.id))).await?;
+    // Only for the queue and the image retention: without it, the usage as before.
+    let limits = api.get(&format!("/organizations/{}/deploy/limits", enc(&org.id))).await.unwrap_or(Value::Null);
+    let extra: serde_json::Map<String, Value> =
+        ["queued_deploys", "image_retention"].into_iter().filter(|k| limits[*k].is_number()).map(|k| (k.to_owned(), limits[k].clone())).collect();
+    if !extra.is_empty() && data.is_object() {
+        data["deploy_limits"] = Value::Object(extra);
+    }
     ctx.out.print(&data, || {
-        let mut rows = Vec::new();
-        limit_rows("", &data, &mut rows);
+        let rows = usage_rows(&data, &limits);
         if rows.is_empty() {
             serde_json::to_string_pretty(&data).unwrap_or_default()
         } else {
@@ -104,4 +141,34 @@ pub async fn members(ctx: &Ctx, query: Option<String>) -> Result<()> {
             .collect();
         ui::table(&["nombre", "email", "rol", "usuario"], &rows)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_rows;
+    use serde_json::json;
+
+    fn usage() -> serde_json::Value {
+        json!({"plan_slug": "free", "deploy": {
+            "services": {"limit_key": "max_deploy_services", "used": 1, "limit": 1},
+            "concurrent_deploys": {"limit_key": "max_concurrent_deploys", "used": 2, "limit": 2},
+        }})
+    }
+
+    #[test]
+    fn usage_shows_concurrent_deploys_and_image_retention_when_core_sends_them() {
+        let rows = usage_rows(&usage(), &json!({"queued_deploys": 3, "image_retention": 3}));
+        assert!(rows.contains(&vec!["Deploys simultáneos".into(), "2 (+3 en cola)".into(), "2".into()]), "{rows:?}");
+        assert!(rows.contains(&vec!["Imágenes por repositorio".into(), "-".into(), "3".into()]), "{rows:?}");
+        let unlimited = usage_rows(&usage(), &json!({"queued_deploys": 0, "image_retention": -1}));
+        assert!(unlimited.contains(&vec!["Deploys simultáneos".into(), "2".into(), "2".into()]), "{unlimited:?}");
+        assert!(unlimited.contains(&vec!["Imágenes por repositorio".into(), "-".into(), "todas".into()]), "{unlimited:?}");
+    }
+
+    #[test]
+    fn an_older_core_shows_neither() {
+        let old = json!({"deploy": {"services": {"limit_key": "max_deploy_services", "used": 1, "limit": 1}}});
+        let rows = usage_rows(&old, &serde_json::Value::Null);
+        assert_eq!(rows, vec![vec!["deploy.services".to_owned(), "1".into(), "1".into()]]);
+    }
 }

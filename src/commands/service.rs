@@ -23,7 +23,7 @@ pub fn rows(services: &[Value]) -> Vec<Vec<String>> {
                 s(v, "url"),
                 trigger(v),
                 s(v, "current_version"),
-                ui::status(&path(v, "latest_deployment.status")),
+                ui::deployment_status(&v["latest_deployment"]),
                 when(&v["latest_deployment"], "created_at"),
             ]
         })
@@ -102,7 +102,7 @@ pub fn detail(v: &Value) -> String {
             "último deploy",
             format!(
                 "{} {} {}",
-                ui::status(&path(v, "latest_deployment.status")),
+                ui::deployment_status(&v["latest_deployment"]),
                 path(v, "latest_deployment.source"),
                 when(&v["latest_deployment"], "created_at")
             ),

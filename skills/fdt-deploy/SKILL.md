@@ -3,7 +3,7 @@ name: fdt-deploy
 description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo, o pida otro servicio de la misma app en otro environment (dev, staging) o con otra rama, o publicar y desplegar versiones (tags de git: "saca la v1.4.0", "despliega la 1.4.0 en producción", `fdt create-version`, `fdt deploy <versión>`). Para redeploys de un servicio ya vivo basta fdt-basics.
 argument-hint: "[dockerize]"
 metadata:
-  version: "0.10.0"
+  version: "0.10.1"
   owner: fundathyon
 ---
 
@@ -282,6 +282,7 @@ fdt deploy tienda-web --wait --timeout 15m --json
 - Sin imagen aún, `deploy` lanza el workflow (`data.dispatched: true`, `reason: no_image|new_commits`) y `--wait` espera a que llegue la imagen y se despliegue. `--rebuild` fuerza un build nuevo.
 - `--rebuild --wait` cuando el build produce **la misma imagen** que ya corre: el registry no avisa y Core no crea deployment. fdt lo detecta (run nuevo terminado bien en `fdt service diagnose` y su imagen = la del deployment live) y sale con 0, `data.unchanged: true`, `data.unchanged_reason: "same_image"` y `data.deployment` = el live. Si la imagen del commit ya existía pero no es la que corre, sale con 1 y `error.hint` dice cómo desplegarla (`fdt deploy` sin `--rebuild`). Si el build falla, exit 7 con la URL del run.
 - Si con `--wait` aparecen varios deployments a la vez (otro deploy en paralelo), la salida trae `ambiguous: true` y `candidates`: confirma con `fdt deploys tienda-web --json` cuál es el tuyo.
+- Si la organización ya tiene en curso los deploys simultáneos de su plan, el deployment queda `queued` con `waiting_reason: "org_concurrency_limit"`: `--wait` lo dice y sigue esperando (el `--timeout` cuenta la cola); no lo relances (skill `fdt-troubleshoot`).
 - Éxito: exit 0, `data.deployment.status` = `live`. `superseded` = otro deploy más nuevo lo reemplazó; revisa `fdt deploys tienda-web --json`.
 - Exit 7 (falló): `error.details.commands` trae `fdt deploys <svc> <id>` y `fdt logs <svc> --since <inicio>`; luego `fdt-troubleshoot`. Exit 8 (`timeout`): `error.message` dice qué vio del build (en cola, corriendo, terminó sin imagen nueva).
 - Verifica: `fdt status --json`, `fdt logs tienda-web --since 5m --json` y, si hay `health_path`, un GET a `data.url` con curl.

@@ -244,6 +244,20 @@ pub fn image_tag(version: &str) -> Option<String> {
     (!tag.is_empty() && !commit_like).then_some(tag)
 }
 
+/// Prefix of the internal tags Core puts on deployed images that lost their
+/// own tag, so the registry GC (`--delete-untagged`) keeps them:
+/// `fd-keep-<64 hex of the digest>`. Never a version: a push with one deploys
+/// nothing, and Core removes the tag when the image stops being deployed.
+pub const PROTECTION_TAG_PREFIX: &str = "fd-keep-";
+
+/// Whether `tag` (a version, or the image tag it becomes) is one of Core's
+/// internal protection tags.
+pub fn is_protection_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    let sanitized = image_tag(t).unwrap_or_default();
+    [t, sanitized.as_str()].iter().any(|x| x.get(..PROTECTION_TAG_PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PROTECTION_TAG_PREFIX)))
+}
+
 /// What is wrong with `version` as the name of a new version, if anything.
 /// Stricter than Core (which accepts any tag and sanitizes it): letters,
 /// digits and `. _ - /`, starting with a letter or digit, up to 128, so the
@@ -266,6 +280,9 @@ pub fn version_problem(version: &str) -> Option<String> {
     }
     if image_tag(version).is_none() {
         return Some("parece un SHA de commit: eso no es una versión".into());
+    }
+    if is_protection_tag(version) {
+        return Some(format!("{PROTECTION_TAG_PREFIX} es un prefijo interno de Foundathyon (protege imágenes desplegadas): un push con él no despliega nada"));
     }
     None
 }
@@ -317,6 +334,18 @@ mod tests {
             assert!(version_problem(bad).is_some(), "{bad}");
         }
         assert!(version_problem("4f2a9c1e4f2a9c1e4f2a9c1e4f2a9c1e4f2a9c1e").unwrap().contains("SHA"));
+        assert!(version_problem(&format!("fd-keep-{}", "a".repeat(64))).unwrap().contains("fd-keep-"));
+    }
+
+    #[test]
+    fn protection_tags_are_never_versions() {
+        let hex = "0123456789abcdef".repeat(4);
+        for tag in [format!("fd-keep-{hex}"), "fd-keep-x".into(), " FD-KEEP-abc".into(), "-fd-keep-abc".into()] {
+            assert!(is_protection_tag(&tag), "{tag}");
+        }
+        for tag in ["v1.0.0", "fd-kee", "keep-fd-abc", "release/fd-keep-1", ""] {
+            assert!(!is_protection_tag(tag), "{tag}");
+        }
     }
 
     #[test]

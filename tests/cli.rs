@@ -3477,3 +3477,167 @@ async fn create_version_wait_follows_the_image_until_it_is_in_the_registry() {
     assert_eq!(late.code, 8, "{}", late.stderr);
     assert_eq!(late.error()["kind"], "timeout");
 }
+
+// ---------------------------------------------------------------- org concurrency queue, protection tags
+
+/// The org's deploy limits: 2 deploys in progress out of 2, 1 waiting.
+async fn mount_deploy_limits(env: &Env) {
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/limits")))
+        .respond_with(ok(json!({"plan_slug": "free",
+            "concurrent_deploys": {"limit_key": "max_concurrent_deploys", "used": 2, "limit": 2},
+            "queued_deploys": 1, "image_retention": 3})))
+        .mount(&env.server)
+        .await;
+}
+
+const QUEUED: &str = "En cola: tu organización ya tiene 2 deploys en curso (máximo de tu plan). Empieza en cuanto termine uno.";
+
+#[tokio::test]
+async fn deploy_wait_keeps_waiting_while_the_org_limit_holds_the_deployment() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    mount_deploy_limits(&env).await;
+    let base = format!("/organizations/{ORG}/deploy/services/{SVC}");
+    Mock::given(method("GET")).and(path(format!("{base}/deployments"))).respond_with(ok(json!([]))).mount(&env.server).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/deploy")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "status_code": 202,
+            "data": {"dispatched": false, "reason": "image_up_to_date",
+                "deployment": {"id": "dep1", "status": "queued", "waiting_reason": "org_concurrency_limit"}}})))
+        .mount(&env.server)
+        .await;
+    // Held twice, then sent to the deployer (waiting_reason null) and live.
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/deployments/dep1")))
+        .respond_with(ok(json!({"deployment": {"id": "dep1", "status": "queued", "waiting_reason": "org_concurrency_limit"}})))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/deployments/dep1")))
+        .respond_with(ok(json!({"deployment": {"id": "dep1", "status": "deploying", "phase": "pulling", "waiting_reason": null}})))
+        .up_to_n_times(1)
+        .with_priority(2)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/deployments/dep1")))
+        .respond_with(ok(json!({"deployment": {"id": "dep1", "status": "live", "phase": "live", "waiting_reason": null}})))
+        .with_priority(3)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["deploy", "api", "--wait", "--json"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["deployment"]["status"], "live");
+    assert!(run.json()["deployment"].as_object().unwrap().contains_key("waiting_reason"));
+    // Said once while it stays held, and then the deploy goes on.
+    assert_eq!(run.stderr.matches(QUEUED).count(), 1, "{}", run.stderr);
+    assert!(run.stderr.contains("deploying (pulling)"), "{}", run.stderr);
+
+    // Without --wait: the JSON keeps waiting_reason as Core sent it, and stderr says why.
+    let no_wait = env.run(&["deploy", "api", "--json"]).await;
+    assert_eq!(no_wait.code, 0, "{}", no_wait.stderr);
+    assert_eq!(no_wait.json()["deployment"]["waiting_reason"], "org_concurrency_limit");
+    assert!(no_wait.stderr.contains(QUEUED), "{}", no_wait.stderr);
+}
+
+#[tokio::test]
+async fn timeout_counts_while_the_deployment_waits_in_the_queue() {
+    let env = Env::new().await.with_org().await.with_service().await;
+    // No …/deploy/limits (an older gateway): the message says it without a number.
+    let base = format!("/organizations/{ORG}/deploy/services/{SVC}");
+    Mock::given(method("GET")).and(path(format!("{base}/deployments"))).respond_with(ok(json!([]))).mount(&env.server).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/redeploy")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true,
+            "data": {"id": "dep5", "status": "queued", "waiting_reason": "org_concurrency_limit"}})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/deployments/dep5")))
+        .respond_with(ok(json!({"deployment": {"id": "dep5", "status": "queued", "waiting_reason": "org_concurrency_limit"}})))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["redeploy", "api", "--wait", "--timeout", "1s"]).await;
+    assert_eq!(run.code, 8, "{}", run.stderr);
+    assert!(run.stderr.contains("En cola: tu organización ya tiene en curso tantos deploys como permite tu plan"), "{}", run.stderr);
+    let e = run.error();
+    assert_eq!(e["kind"], "timeout");
+    assert!(e["message"].as_str().unwrap().contains("sigue en cola"), "{e}");
+    assert_eq!(e["details"]["deployment"]["waiting_reason"], "org_concurrency_limit");
+}
+
+#[tokio::test]
+async fn deploys_and_services_pass_waiting_reason_through() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([{"id": SVC, "slug": "api", "name": "API", "status": "deploying", "app_id": "app1",
+            "latest_deployment": {"id": "dep1", "status": "queued", "waiting_reason": "org_concurrency_limit"}}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}/deployments")))
+        .respond_with(ok(json!([{"id": "dep1", "status": "queued", "waiting_reason": "org_concurrency_limit"}])))
+        .mount(&env.server)
+        .await;
+    let list = env.run(&["deploys", "api"]).await;
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    assert_eq!(list.json()[0]["waiting_reason"], "org_concurrency_limit");
+    let services = env.run(&["service", "list"]).await;
+    assert_eq!(services.json()[0]["latest_deployment"]["waiting_reason"], "org_concurrency_limit");
+}
+
+#[tokio::test]
+async fn org_usage_adds_the_deploy_queue_and_image_retention_when_core_has_them() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(json!({"plan_slug": "free", "deploy": {
+            "concurrent_deploys": {"limit_key": "max_concurrent_deploys", "used": 2, "limit": 2}}})))
+        .mount(&env.server)
+        .await;
+    // An older Core: no …/deploy/limits, and the usage stays as Core sent it.
+    let old = env.run(&["org", "usage"]).await;
+    assert_eq!(old.code, 0, "{}", old.stderr);
+    assert!(old.json().get("deploy_limits").is_none(), "{}", old.stdout);
+    assert_eq!(old.json()["deploy"]["concurrent_deploys"]["used"], 2);
+    mount_deploy_limits(&env).await;
+    let run = env.run(&["org", "usage"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["deploy_limits"], json!({"queued_deploys": 1, "image_retention": 3}));
+}
+
+#[tokio::test]
+async fn protection_tags_are_never_versions() {
+    let env = with_tag_service(Env::new().await).await;
+    let keep = format!("fd-keep-{}", "ab".repeat(32));
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/versions")))
+        .respond_with(ok(json!({"items": [version_item("v1.4.0"), version_item(&keep), version_item("v1.3.0")], "total": 3})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}/deploy-version")))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["versions", "--app", "acme/api"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    let shown: Vec<&str> = out["items"].as_array().unwrap().iter().map(|i| i["version"].as_str().unwrap()).collect();
+    assert_eq!(shown, ["v1.4.0", "v1.3.0"]);
+    assert_eq!(out["total"], 2);
+    // Never deployed as a version (exit 2 before sending anything)…
+    let deploy = env.run(&["deploy", "-s", "api", &keep]).await;
+    assert_eq!(deploy.code, 2, "{}", deploy.stderr);
+    assert_eq!(deploy.error()["scope"], "deploy.invalid_version");
+    assert!(deploy.error()["message"].as_str().unwrap().contains("fd-keep-"));
+    // …nor created as one.
+    repo_without_commits(&env);
+    let create = env.run(&["create-version", &keep, "--dry-run"]).await;
+    assert_eq!(create.code, 2, "{}", create.stderr);
+    assert!(create.error()["message"].as_str().unwrap().contains("fd-keep-"));
+}

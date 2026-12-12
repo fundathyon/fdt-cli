@@ -305,12 +305,12 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
 | `fdt service rotate-registry-token` | Token `fdr_` nuevo; revoca el anterior. Exige `--confirm` y `--output` o `--reveal` |
 | `fdt service restart\|pause\|resume` | Reiniciar sin deployment (sin `--wait`: la API no dice cuándo vuelve); pausar (0 contenedores, `--confirm`); reanudar (`--wait`) |
 | `fdt service diagnose` | Por qué no despliega: checks del repo, workflow, imagen y deployment |
-| `fdt deploy <svc>` · `redeploy` | `deploy` despliega la cabeza de la rama (`--rebuild` fuerza build; si da la misma imagen que corre, termina con 0 y `unchanged: true`); `redeploy` repite la imagen que corre ahora (tras un rollback, la del rollback). `--wait --timeout` sale con 7 si falla (con los comandos para ver por qué) y 8 si se acaba el tiempo |
+| `fdt deploy <svc>` · `redeploy` | `deploy` despliega la cabeza de la rama (`--rebuild` fuerza build; si da la misma imagen que corre, termina con 0 y `unchanged: true`); `redeploy` repite la imagen que corre ahora (tras un rollback, la del rollback). `--wait --timeout` sale con 7 si falla (con los comandos para ver por qué) y 8 si se acaba el tiempo. Si la organización ya tiene en curso los deploys simultáneos de su plan, el deployment espera en cola (`waiting_reason: org_concurrency_limit`): `--wait` lo dice y sigue esperando, y `--timeout` cuenta la cola |
 | `fdt create-version <versión>` | Tag anotado de git sobre HEAD (`--ref`) subido al remoto (`--remote`): construye la imagen, no despliega. `--dry-run`, `--allow-dirty`, `--if-not-exists`, `--wait --timeout` |
-| `fdt versions` | Versiones de la app (`--app`, `-s`, o la del repo/`.fdt.toml`) con commit, fecha, digest y en qué servicio/environment corre cada una (`-q`, `-n`) |
+| `fdt versions` | Versiones de la app (`--app`, `-s`, o la del repo/`.fdt.toml`) con commit, fecha, digest y en qué servicio/environment corre cada una (`-q`, `-n`). Las etiquetas internas `fd-keep-…` del registry nunca salen ni se aceptan como versión |
 | `fdt deploy <versión>` | Despliega una versión en un servicio (`-s`, o app del repo + `-p` + `--environment`); `--wait`, `--dry-run` |
 | `fdt rollback <svc>` | Vuelve a una imagen anterior: `--tag`, `--digest sha256:<64 hex>` o `--to <deployment>` (live o superseded); `--wait` |
-| `fdt deploys <svc> [<id>] [--job N]` | Historial, detalle con el build, log de un job. `<id>`: cualquier prefijo que no sea ambiguo |
+| `fdt deploys <svc> [<id>] [--job N]` | Historial, detalle con el build, log de un job. `<id>`: cualquier prefijo que no sea ambiguo. Un deployment que espera hueco sale «en cola (límite de la organización)» |
 | `fdt logs <svc>` | Últimas líneas (`--tail`, `--since`, `--until`: duración o fecha RFC 3339) |
 | `fdt env list\|set\|unset\|import\|pull` | Variables; los secretos salen enmascarados. `list` sin variables lo dice; `unset` avisa de las que no existen; `set\|unset\|import --wait` espera al reinicio |
 | `fdt domains list\|show` | Dominios propios con su estado, motivo (`last_error`), rutas y los registros DNS que hay que crear; el cupo del plan (`used`/`limit`) |

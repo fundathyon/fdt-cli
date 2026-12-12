@@ -1,8 +1,8 @@
 ---
 name: fdt-troubleshoot
-description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), una versión (tag) no aparezca o no se pueda desplegar, o la persona pregunte "por qué no despliega" o "por qué está caído".
+description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), una versión (tag) no aparezca o no se pueda desplegar, un deploy se quede en cola, o la persona pregunte "por qué no despliega" o "por qué está caído".
 metadata:
-  version: "0.9.0"
+  version: "0.10.0"
   owner: fundathyon
 ---
 
@@ -66,7 +66,7 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 ## Árbol por código de salida
 
 - **7** deploy falló: ejecuta `error.details.commands.detail` (`fdt deploys <svc> <id>`: `error_code`/`phase` y el build con sus jobs) y `error.details.commands.logs` (`fdt logs <svc> --since <inicio>`: el contenedor, si llegó a arrancar) → tabla de arriba. Si el 7 viene del build (`error.details.workflow_run`), no hay deployment: abre el log del run (`details.run_url`) o `fdt service diagnose`.
-- **8 `timeout`**: no es un fallo confirmado. `error.message` dice qué vio fdt del build (run en cola, corriendo o terminado sin imagen nueva); `fdt service diagnose tienda-web --json` y `fdt deploys tienda-web --json`; no lances otro deploy encima.
+- **8 `timeout`**: no es un fallo confirmado. `error.message` dice qué vio fdt del build (run en cola, corriendo o terminado sin imagen nueva) o que el deploy sigue en cola por el límite de la organización (`error.details.deployment.waiting_reason`, abajo); `fdt service diagnose tienda-web --json` y `fdt deploys tienda-web --json`; no lances otro deploy encima.
 - `deploy --rebuild --wait` con 0 y `unchanged: true`: no es un error; el build dio la misma imagen y no hay deployment nuevo. Si querías reiniciar, `fdt redeploy <svc> --wait`.
 - **1 `api`/`network`**: reintenta una vez; si persiste, `fdt doctor --json`.
 - **2**: falta flag o nombre ambiguo; `error.hint`.
@@ -137,6 +137,29 @@ Antes de redesplegar, confirma con la persona en qué environment está el
 servicio que quiere cambiar: es fácil tocar el de `production` creyendo que
 es el de `dev`.
 
+## Un deploy que se queda en cola
+
+Cada plan deja un número de deploys a la vez en toda la organización (todos
+los servicios, proyectos y environments): Free 2, Starter 5, Pro 20. El que
+pasa de ahí **no falla**: queda `queued` con
+`waiting_reason: "org_concurrency_limit"` y Core lo lanza solo (el más viejo
+primero) en cuanto otro termina (`live`, `failed` o cancelado).
+
+- `fdt deploy --wait` lo dice («En cola: tu organización ya tiene N deploys en
+  curso…») y sigue esperando; `--timeout` cuenta también la cola. Con `--json`,
+  `waiting_reason` va tal cual en el deployment.
+- `fdt deploys <svc>` y `fdt service show|list`/`fdt status` lo muestran como
+  «en cola (límite de la organización)»; `fdt org usage --json` trae
+  `deploy.concurrent_deploys {used, limit}` y `deploy_limits.queued_deploys`.
+
+Qué hacer: **nada que arreglar en el servicio**. No relances ni canceles: un
+deploy nuevo del mismo servicio reemplaza (`cancelled`) al que espera y vuelve
+a la cola. Si tarda, mira qué deploys siguen en curso (`fdt status --json`,
+`deploying`) y espera con `fdt deploys <svc> <id> --json` o un `--timeout`
+mayor. Si la persona necesita más a la vez, es su plan (`fdt-org`). Un
+deployment que no reporta deja de ocupar hueco a la hora; si algo lleva más
+que eso en cola, avisa a la persona: es de la plataforma.
+
 ## Una versión que no aparece o no se despliega
 
 `fdt versions --json` lista las versiones con imagen (`in_use_by` dice dónde
@@ -153,7 +176,10 @@ corre cada una). Si falta la que se creó con `fdt create-version`:
 
 Con la versión en la lista, `fdt deploy <versión> --dry-run --json` dice qué
 servicio la recibiría; `deploy.version_not_found` con una versión que sí está
-suele ser otra app (revisa `--app` / el repo). Una versión desplegada en un
+suele ser otra app (revisa `--app` / el repo). Las etiquetas `fd-keep-<hex>`
+del registry son internas (Core protege así una imagen desplegada que se quedó
+sin tag): `fdt versions` las oculta y `fdt deploy`/`create-version` las
+rechazan; nunca son una versión. Una versión desplegada en un
 servicio `branch` dura hasta el próximo push a su rama.
 
 ## Un dominio propio que no carga

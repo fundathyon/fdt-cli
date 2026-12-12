@@ -2,7 +2,7 @@
 name: fdt-org
 description: La organización de Foundathyon con `fdt`: plan, consumo y cuotas (`fdt org usage`), miembros, y tokens para agentes y CI (`fdt token`). Actívala cuando la persona pregunte cuánto lleva usado, qué incluye su plan, por qué algo falla con `quota.*` o exit 6, quién está en la organización, o pida un token para GitHub Actions, otro agente o un script.
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
   owner: fundathyon
 ---
 
@@ -23,7 +23,7 @@ bloque por producto. Cada contador es `{used, limit, over, overage_allowed, limi
 
 | Bloque | Contadores |
 |---|---|
-| `deploy` | `services`, `services_memory_mb`, `databases`, `custom_domains` |
+| `deploy` | `services`, `services_memory_mb`, `databases`, `custom_domains`, `concurrent_deploys` |
 | `accounts` | `accounts_apps`, `accounts_users`, `mau`, `api_keys`, `oauth_providers`, `roles`, `webhooks` |
 | `platform` | `projects`, `services`, `members`, `api_requests` |
 | `crons` | `jobs`, `execution_minutes` (y `crons_paused`) |
@@ -32,6 +32,15 @@ bloque por producto. Cada contador es `{used, limit, over, overage_allowed, limi
 
 `deploy.custom_domains` son los dominios propios: Free 0, Starter 1, Pro 5,
 Enterprise sin límite (`-1`). Con `limit: 0` la función no está en el plan.
+
+`deploy.concurrent_deploys` son los deploys en curso a la vez en toda la
+organización (Free 2, Starter 5, Pro 20). No es una cuota que falle: lo que
+pasa del límite espera en cola y arranca solo (skill `fdt-troubleshoot`, «Un
+deploy que se queda en cola»). Si Core lo publica, `fdt org usage` añade
+`deploy_limits` con `queued_deploys` (los que esperan) e `image_retention`
+(imágenes que se conservan por repositorio; `-1` todas; las desplegadas no se
+borran nunca). En la tabla salen como «Deploys simultáneos» e «Imágenes por
+repositorio»; con un Core anterior no aparecen.
 
 Las cuotas son de la organización: los servicios y bases de todos los
 environments de todos los proyectos (`production`, `dev`…) suman en el mismo

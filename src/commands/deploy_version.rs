@@ -83,6 +83,18 @@ pub async fn run(ctx: &Ctx, a: Args) -> Result<()> {
         f.scope = Some("deploy.invalid_version".into());
         return Err(f.into());
     }
+    if git::is_protection_tag(&version) {
+        let mut f = Failure::new(
+            Kind::Usage,
+            format!(
+                "«{version}» no es una versión: las etiquetas {} son internas de Foundathyon (evitan que se borre una imagen desplegada) y no se despliegan.",
+                git::PROTECTION_TAG_PREFIX
+            ),
+        )
+        .hint("fdt versions lista las que hay");
+        f.scope = Some("deploy.invalid_version".into());
+        return Err(f.into());
+    }
     let (api, org) = super::org_api(ctx).await?;
     let (service, environment) = target(ctx, &api, &org, &a).await?;
     let slug = s(&service, "slug");

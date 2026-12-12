@@ -187,11 +187,39 @@ pub fn status(text: &str) -> String {
     }
 }
 
+/// Core's `waiting_reason` for a deployment held because the organization
+/// already runs as many deploys at once as its plan allows.
+pub const ORG_CONCURRENCY_LIMIT: &str = "org_concurrency_limit";
+
+/// Whether a deployment waits in the queue for the org's concurrency limit.
+pub fn queued_by_org_limit(deployment: &serde_json::Value) -> bool {
+    deployment["status"] == "queued" && deployment["waiting_reason"] == ORG_CONCURRENCY_LIMIT
+}
+
+/// The status of a deployment, saying when it waits for the org's limit.
+pub fn deployment_status(deployment: &serde_json::Value) -> String {
+    if queued_by_org_limit(deployment) {
+        return Colors::stdout().yellow("en cola (límite de la organización)");
+    }
+    status(&crate::output::s(deployment, "status"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn end_of_input_is_no_answer() {
         assert_eq!(super::read_answer(&mut std::io::Cursor::new(b"")), None);
         assert_eq!(super::read_answer(&mut std::io::Cursor::new(b"  tienda \n")).as_deref(), Some("tienda"));
+    }
+
+    #[test]
+    fn a_deployment_held_by_the_org_limit_says_so() {
+        use serde_json::json;
+        let held = json!({"status": "queued", "waiting_reason": "org_concurrency_limit"});
+        assert!(super::deployment_status(&held).contains("en cola (límite de la organización)"));
+        // Sent to the deployer: waiting_reason is null.
+        assert!(super::deployment_status(&json!({"status": "queued", "waiting_reason": null})).ends_with("queued"));
+        assert!(super::deployment_status(&json!({"status": "live"})).contains("live"));
+        assert!(super::deployment_status(&json!(null)).contains('-'));
     }
 }

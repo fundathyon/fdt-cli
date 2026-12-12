@@ -42,7 +42,37 @@ pub fn failure_commands(slug: &str, d: &Value) -> Value {
     })
 }
 
+/// What fdt says while a deployment waits for the org's concurrency limit.
+/// `limits` is `GET …/deploy/limits` (Null if it could not be read):
+/// `concurrent_deploys.used` are the deploys in progress.
+pub fn queue_message(limits: &Value) -> String {
+    let item = &limits["concurrent_deploys"];
+    let running = item["used"].as_i64().filter(|n| *n > 0).or_else(|| item["limit"].as_i64().filter(|n| *n > 0));
+    match running {
+        Some(1) => "En cola: tu organización ya tiene 1 deploy en curso (máximo de tu plan). Empieza en cuanto termine.".to_owned(),
+        Some(n) => format!("En cola: tu organización ya tiene {n} deploys en curso (máximo de tu plan). Empieza en cuanto termine uno."),
+        None => "En cola: tu organización ya tiene en curso tantos deploys como permite tu plan. Empieza en cuanto termine uno.".to_owned(),
+    }
+}
+
+/// `/organizations/{org}/deploy/limits` from a service path.
+fn limits_path(base: &str) -> Option<String> {
+    base.split_once("/deploy/services/").map(|(org, _)| format!("{org}/deploy/limits"))
+}
+
+/// Says that a deployment waits for the org's limit, with how many deploys
+/// run (a failed read of the limits only makes the message vaguer).
+pub async fn say_queued(api: &Api, base: &str) {
+    let limits = match limits_path(base) {
+        Some(p) => api.get(&p).await.unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    ui::info(&queue_message(&limits));
+}
+
 /// Polls a deployment until it ends. live/superseded → Ok, failed/cancelled → exit 7.
+/// A deployment held by the org's concurrency limit keeps waiting (it starts
+/// when another one ends) and --timeout keeps counting.
 pub async fn wait_for(api: &Api, base: &str, id: &str, slug: &str, deadline: Instant) -> Result<Value> {
     let mut last = String::new();
     loop {
@@ -50,9 +80,14 @@ pub async fn wait_for(api: &Api, base: &str, id: &str, slug: &str, deadline: Ins
         let d = &detail["deployment"];
         let status = s(d, "status");
         let phase = s(d, "phase");
-        let now = format!("{status}/{phase}");
+        let held = ui::queued_by_org_limit(d);
+        let now = format!("{status}/{phase}/{held}");
         if now != last {
-            ui::info(&format!("deploy {}: {status}{}", short(id), if phase == "-" { String::new() } else { format!(" ({phase})") }));
+            if held {
+                say_queued(api, base).await;
+            } else {
+                ui::info(&format!("deploy {}: {status}{}", short(id), if phase == "-" { String::new() } else { format!(" ({phase})") }));
+            }
             last = now;
         }
         match status.as_str() {
@@ -86,7 +121,12 @@ pub async fn wait_for(api: &Api, base: &str, id: &str, slug: &str, deadline: Ins
             _ => {}
         }
         if Instant::now() > deadline {
-            return Err(Failure::new(Kind::Timeout, format!("El deploy sigue en {status} al acabar --timeout (salida 8; no falló, aún no termina)."))
+            let message = if held {
+                "El deploy sigue en cola al acabar --timeout: tu organización tiene en curso el máximo de deploys simultáneos de su plan (salida 8; no falló, empezará solo en cuanto termine otro).".to_owned()
+            } else {
+                format!("El deploy sigue en {status} al acabar --timeout (salida 8; no falló, aún no termina).")
+            };
+            return Err(Failure::new(Kind::Timeout, message)
                 .hint(format!("fdt deploys {slug} {}", short(id)))
                 .details(json!({"deployment": d}))
                 .into());
@@ -255,6 +295,9 @@ pub async fn deploy(ctx: &Ctx, query: Option<String>, rebuild: bool, wait: Wait,
         ui::info(&format!("Redespliegue de la imagen existente ({reason})."));
     }
     if !wait.wait {
+        if ui::queued_by_org_limit(&data["deployment"]) {
+            say_queued(&api, &base).await;
+        }
         return ctx.out.print(&data, || {
             if data["deployment"].is_null() {
                 format!("Sigue el build con: fdt deploys {slug}")
@@ -599,7 +642,7 @@ pub async fn deploys(
                 .flatten()
                 .map(|d| vec![
                     s(d, "id").chars().take(8).collect(),
-                    ui::status(&s(d, "status")),
+                    ui::deployment_status(d),
                     s(d, "source"),
                     s(d, "version"),
                     s(d, "image_tag"),
@@ -627,7 +670,7 @@ pub async fn deploys(
         let dep = &detail["deployment"];
         let mut text = fields(&[
             ("deployment", s(dep, "id")),
-            ("estado", format!("{} {}", ui::status(&s(dep, "status")), s(dep, "phase"))),
+            ("estado", format!("{} {}", ui::deployment_status(dep), s(dep, "phase"))),
             ("origen", s(dep, "source")),
             ("versión", s(dep, "version")),
             ("imagen", format!("{} {}", s(dep, "image_tag"), s(dep, "image_digest"))),
@@ -636,6 +679,9 @@ pub async fn deploys(
             ("creado", when(dep, "created_at")),
             ("terminó", when(dep, "finished_at")),
         ]);
+        if ui::queued_by_org_limit(dep) {
+            text.push_str("\nen cola: tu organización tiene en curso el máximo de deploys simultáneos de su plan; empieza solo en cuanto termine otro (fdt org usage).");
+        }
         if matches!(dep["status"].as_str(), Some("failed" | "cancelled")) {
             text.push_str(&format!(
                 "\nlogs del contenedor (si llegó a arrancar): {}",
@@ -747,6 +793,17 @@ mod tests {
         let other_run = json!({"code": "ok", "details": {"head_sha": "b".repeat(40)}});
         assert_eq!(explain_no_deployment(Some(&live), &other_run, &image("ok", &head, &live_digest)), NoDeployment::Unknown);
         assert_eq!(explain_no_deployment(None, &run, &json!(null)), NoDeployment::Unknown);
+    }
+
+    #[test]
+    fn the_queue_message_says_how_many_deploys_run() {
+        let used = |n: i64| json!({"concurrent_deploys": {"limit_key": "max_concurrent_deploys", "used": n, "limit": 2}});
+        assert_eq!(super::queue_message(&used(2)), "En cola: tu organización ya tiene 2 deploys en curso (máximo de tu plan). Empieza en cuanto termine uno.");
+        // No usage read (or 0 in progress yet): the plan's limit.
+        assert!(super::queue_message(&used(0)).contains("ya tiene 2 deploys en curso"));
+        assert!(super::queue_message(&json!({"concurrent_deploys": {"used": 1, "limit": 1}})).contains("1 deploy en curso"));
+        assert!(super::queue_message(&serde_json::Value::Null).contains("tantos deploys como permite tu plan"));
+        assert_eq!(super::limits_path("/organizations/o1/deploy/services/s1").as_deref(), Some("/organizations/o1/deploy/limits"));
     }
 
     #[test]

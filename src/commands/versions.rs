@@ -153,8 +153,8 @@ pub async fn list(ctx: &Ctx, app_flag: Option<String>, service: Option<String>, 
         query.push(("q".into(), q.to_owned()));
     }
     let data = api.get_query(&versions_path(&org.id, &resolve::id(&app)), &query).await?;
-    let items = data["items"].as_array().cloned().unwrap_or_default();
-    let total = data["total"].as_u64().unwrap_or(items.len() as u64);
+    let (items, hidden) = without_protection_tags(data["items"].as_array().cloned().unwrap_or_default());
+    let total = data["total"].as_u64().unwrap_or((items.len() + hidden) as u64).saturating_sub(hidden as u64);
     if !matches!(source, AppSource::Flag) {
         ui::info(&format!("App {} ({}).", app_label(&app), source.label()));
     }
@@ -174,14 +174,24 @@ pub async fn list(ctx: &Ctx, app_flag: Option<String>, service: Option<String>, 
     })
 }
 
+/// The items that are versions, and how many were Core's internal protection
+/// tags (`fd-keep-…`), which are never shown or offered as versions.
+pub fn without_protection_tags(items: Vec<Value>) -> (Vec<Value>, usize) {
+    let before = items.len();
+    let kept: Vec<Value> = items.into_iter().filter(|i| !i["version"].as_str().is_some_and(git::is_protection_tag)).collect();
+    let hidden = before - kept.len();
+    (kept, hidden)
+}
+
 /// Polls `…/deploy/versions` until `version` (the image tag) is there.
 pub async fn wait_for_version(api: &Api, org: &str, app: &str, version: &str, deadline: Instant, hint: &str) -> Result<Value> {
     let path = versions_path(org, app);
     let query = [("q".to_owned(), version.to_owned()), ("limit".to_owned(), "100".to_owned())];
     loop {
         let data = api.get_query(&path, &query).await?;
-        if let Some(item) = data["items"].as_array().into_iter().flatten().find(|i| i["version"] == version) {
-            return Ok(item.clone());
+        let (items, _) = without_protection_tags(data["items"].as_array().cloned().unwrap_or_default());
+        if let Some(item) = items.into_iter().find(|i| i["version"] == version) {
+            return Ok(item);
         }
         if Instant::now() > deadline {
             return Err(Failure::new(

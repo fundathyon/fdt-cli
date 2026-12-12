@@ -6,6 +6,7 @@ pub mod db;
 pub mod deploy;
 pub mod domains;
 pub mod env;
+pub mod environment;
 pub mod misc;
 pub mod org;
 pub mod project;
@@ -69,6 +70,51 @@ pub fn service_path(org: &str, service: &str) -> String {
 
 pub fn databases_path(org: &str) -> String {
     format!("/organizations/{}/deploy/databases", enc(org))
+}
+
+/// A service or database going to another environment of its project.
+pub struct Moved<'a> {
+    /// `service move` or `db move`.
+    pub action: &'a str,
+    /// "servicio" or "base", for messages.
+    pub kind: &'a str,
+    pub name: &'a str,
+    /// `deploy_service_ids` or `database_ids`.
+    pub key: &'a str,
+    pub id: &'a str,
+    pub project: &'a serde_json::Value,
+    pub target: &'a serde_json::Value,
+    /// The environment it is in now, if fdt found it.
+    pub current: Option<serde_json::Value>,
+    pub dry: bool,
+}
+
+/// `PUT /projects/{p}/environments/{env}/resources` with one resource: it
+/// leaves the environment it was in. Nothing else about it changes.
+pub async fn move_resource(ctx: &Ctx, api: &Api, m: Moved<'_>) -> Result<()> {
+    use crate::output::s;
+    use serde_json::json;
+    let to = s(m.target, "name");
+    if crate::environments::ids(m.target, m.key).contains(&m.id) {
+        crate::ui::info(&format!("«{}» ({}) ya está en el environment «{to}».", m.name, m.kind));
+        return ctx.out.print(&json!({"moved": false, "environment": m.target}), String::new);
+    }
+    let path = format!(
+        "{}/resources",
+        crate::environments::item_path(&crate::resolve::id(m.project), &crate::resolve::id(m.target))
+    );
+    let mut body = json!({});
+    body[m.key] = json!([m.id]);
+    if m.dry {
+        return crate::context::dry_run(ctx, m.action, "PUT", &path, Some(body));
+    }
+    let data = api
+        .put(&path, &body)
+        .await
+        .map_err(|e| crate::api::explain_scope(e, "mover recursos entre environments"))?;
+    let from = m.current.as_ref().map_or_else(|| "-".to_owned(), |c| s(c, "name"));
+    crate::ui::success(&format!("«{}» ({}) pasa del environment «{from}» a «{to}».", m.name, m.kind));
+    ctx.out.print(&json!({"moved": true, "from": m.current, "environment": data}), String::new)
 }
 
 /// How long one poll step waits: `FDT_POLL_UNIT_MS` (tests) or 1 s.

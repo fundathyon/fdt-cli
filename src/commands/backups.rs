@@ -97,8 +97,8 @@ fn list_text(view: &Value) -> String {
     )
 }
 
-async fn base(api: &Api, org: &OrgRef, query: &str) -> Result<(Value, String)> {
-    let db = resolve::database(api, &org.id, query).await?;
+async fn base(ctx: &Ctx, api: &Api, org: &OrgRef, query: &str) -> Result<(Value, String)> {
+    let db = ctx.database(api, org, query).await?;
     let path = backups_path(&org.id, &resolve::id(&db));
     Ok((db, path))
 }
@@ -122,14 +122,14 @@ fn pick_backup(view: &Value, query: &str, db: &str) -> Result<Value> {
 
 pub async fn list(ctx: &Ctx, query: String) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let (_, path) = base(&api, &org, &query).await?;
+    let (_, path) = base(ctx, &api, &org, &query).await?;
     let data = api.get(&path).await?;
     ctx.out.print(&data, || list_text(&data))
 }
 
 pub async fn create(ctx: &Ctx, query: String, wait: bool, timeout: Duration, dry: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let (db, path) = base(&api, &org, &query).await?;
+    let (db, path) = base(ctx, &api, &org, &query).await?;
     let name = s(&db, "name");
     if dry {
         return dry_run(ctx, "db backups create", "POST", &path, None);
@@ -214,7 +214,7 @@ pub struct RestoreArgs {
 
 pub async fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let (db, path) = base(&api, &org, &a.db).await?;
+    let (db, path) = base(ctx, &api, &org, &a.db).await?;
     let name = s(&db, "name");
     let view = api.get(&path).await?;
     require_available(&view)?;
@@ -248,7 +248,7 @@ pub async fn restore(ctx: &Ctx, a: RestoreArgs) -> Result<()> {
 
 pub async fn delete(ctx: &Ctx, db: String, backup: String, confirm: Option<String>, dry: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let (base_db, path) = base(&api, &org, &db).await?;
+    let (base_db, path) = base(ctx, &api, &org, &db).await?;
     let name = s(&base_db, "name");
     let view = api.get(&path).await?;
     let found = pick_backup(&view, &backup, &name)?;
@@ -276,7 +276,7 @@ pub struct PolicyArgs {
 
 pub async fn policy(ctx: &Ctx, a: PolicyArgs) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let (db, path) = base(&api, &org, &a.db).await?;
+    let (db, path) = base(ctx, &api, &org, &a.db).await?;
     let name = s(&db, "name");
     let view = api.get(&path).await?;
     if !a.enable && !a.disable && a.every.is_none() && a.copies.is_none() {

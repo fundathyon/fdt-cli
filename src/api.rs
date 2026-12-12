@@ -203,6 +203,32 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
             "una base pertenece a un solo proyecto y no se comparte: crea otra con `fdt db create` en este proyecto"
         }
         "deploy.app_not_found" => "fdt api GET /organizations/{org}/apps (revisa la app o el repo)",
+        "deploy.service_name_taken" => "el nombre de un servicio es único en la organización: elige otro --name (p. ej. <app>-<environment>)",
+        "deploy.invalid_name" => "--name de 1 a 64 caracteres",
+        "deploy.app_not_configured" => "la app aún no tiene servicio: fdt service create crea el primero (configure)",
+        "deploy.environment_required" => "otro servicio de la app necesita --name y --environment <env>",
+        "deploy.environment_not_found" => {
+            "el environment tiene que ser de un proyecto de la app: fdt environment list -p <proyecto> (o pon la app en ese proyecto con --project)"
+        }
+        "deploy.environment_requires_project" => "--environment va con --project <proyecto> (o el de .fdt.toml)",
+        "projects.environments.disabled" => {
+            "la organización no tiene environments activados: trabaja sin --environment (ni FDT_ENVIRONMENT); todo va al de por defecto"
+        }
+        "projects.environments.not_found" => "fdt environment list -p <proyecto>",
+        "projects.environments.name_taken" => {
+            "ya hay un environment con ese nombre (o slug) en el proyecto: elige otro, o fdt environment create <nombre> --if-not-exists"
+        }
+        "projects.environments.limit_reached" => "un proyecto tiene como máximo 100 environments: borra los que no uses (fdt environment delete)",
+        "projects.environments.not_empty" => {
+            "mueve antes lo que tiene (fdt service move <servicio> --to <env>, fdt db move <base> --to <env>) o bórralo; fdt service list --environment <env> lo muestra"
+        }
+        "projects.environments.last_environment" => {
+            "un proyecto siempre conserva un environment: crea otro (fdt environment create) antes de borrar este"
+        }
+        "projects.environments.resource_not_in_project" => {
+            "solo se mueven servicios y bases vivos de ese proyecto (no se movió nada): fdt service list -p <proyecto>, fdt db list -p <proyecto>"
+        }
+        "projects.environments.invalid_input" => "nombre de 1 a 63 caracteres con al menos una letra o un dígito (a-z, 0-9)",
         "deploy.domain_taken" => {
             "ese dominio ya está en Foundathyon, en esta u otra organización: si es tuyo en otra organización, quítalo allí primero (fdt domains list)"
         }
@@ -373,6 +399,28 @@ mod tests {
         assert!(err(409, "deploy.database_in_another_project").hint.unwrap().contains("fdt db create"));
         assert!(err(400, "deploy.database_name_invalid").hint.unwrap().contains("a-z0-9-"));
         assert!(err(422, "cli.invalid_project").hint.unwrap().contains("fdt project list"));
+    }
+
+    #[test]
+    fn environment_scopes_have_a_hint_in_spanish() {
+        for scope in [
+            "projects.environments.disabled",
+            "projects.environments.not_found",
+            "projects.environments.name_taken",
+            "projects.environments.limit_reached",
+            "projects.environments.not_empty",
+            "projects.environments.last_environment",
+            "projects.environments.resource_not_in_project",
+            "projects.environments.invalid_input",
+            "deploy.environment_not_found",
+            "deploy.environment_required",
+            "deploy.service_name_taken",
+        ] {
+            assert!(hint_for_scope(scope).is_some(), "{scope}");
+        }
+        assert_eq!(err(403, "projects.environments.disabled").kind, Kind::Forbidden);
+        assert!(err(409, "projects.environments.not_empty").hint.unwrap().contains("fdt service move"));
+        assert_eq!(err(404, "projects.environments.not_found").kind, Kind::NotFound);
     }
 
     #[test]

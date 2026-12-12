@@ -1,6 +1,6 @@
 //! The `fdt` command tree and its dispatch.
 
-use crate::commands::{self, backups, db, deploy, domains, env, misc, org, project, service, session};
+use crate::commands::{self, backups, db, deploy, domains, env, environment, misc, org, project, service, session};
 use crate::context::Ctx;
 use crate::failure;
 use crate::ui;
@@ -16,20 +16,23 @@ use std::path::PathBuf;
     about = "La infraestructura de tu organización en Foundathyon desde la terminal: proyectos, servicios, deploys, variables, dominios y bases de datos",
     after_help = "Árbol de comandos:\n\
 \x20\x20sesión     login [--token|--with-token] [--no-browser] · logout · whoami · token create|list|revoke\n\
-\x20\x20contexto   use <org> · link [-p] [-s] · unlink · context · status [-p] · doctor\n\
+\x20\x20contexto   use <org> · link [-p] [-s] [--environment] · unlink · context · status [-p] · doctor\n\
 \x20\x20org        list · show · usage · members\n\
 \x20\x20project    list · show · create [--if-not-exists] · rename · delete --confirm\n\
-\x20\x20service    list [-p] · show · create [--repo|--app] [--if-not-exists] · update · delete --confirm · setup · diagnose\n\
-\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20install-workflow · rotate-registry-token --confirm · restart · pause --confirm · resume [--wait]\n\
+\x20\x20environment list [-p] · create [--if-not-exists] · rename · set-default · delete --confirm [--new-default]\n\
+\x20\x20service    list [-p] · show · create [--repo|--app] [--name --environment] [--if-not-exists] · update · move --to\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20delete --confirm · setup · diagnose · install-workflow · rotate-registry-token --confirm\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20restart · pause --confirm · resume [--wait]\n\
 \x20\x20deploys    deploy [--rebuild] [--wait --timeout] · redeploy [--wait] · rollback --tag|--digest|--to [--wait]\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20deploys [<id>] [--job] · logs [--tail --since --until]\n\
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
 \x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
 \x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
-\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · rename · link · connect · trash · undelete\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · rename · link · move --to · connect · trash · undelete\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20backups list · create [--wait] · restore --confirm [--wait] · delete --confirm · policy\n\
 \x20\x20otros      api <MÉTODO> <ruta> · completions <shell> · skills [list|add|remove|update] · update [--check]\n\
-\x20\x20Las mutaciones aceptan --dry-run. Nada imprime una contraseña o un token sin --reveal. Detalle: fdt <comando> --help.\n\n\
+\x20\x20Las mutaciones aceptan --dry-run. Nada imprime una contraseña o un token sin --reveal. Detalle: fdt <comando> --help.\n\
+\x20\x20--environment <env> (o FDT_ENVIRONMENT, o el de .fdt.toml) filtra servicios y bases y elige dónde se crean.\n\n\
 Primeros pasos: fdt login · fdt use <org> · fdt link · fdt status\n\
 Agentes y CI: exporta FDT_TOKEN con un token fdt_… (fdt token create) y usa --json.\n\
 Códigos de salida: 0 bien, 1 error, 2 uso incorrecto, 3 sin sesión, 4 sin permiso, 5 no existe, 6 cuota del plan, 7 el deploy falló, 8 se acabó el --timeout de --wait.\n\
@@ -48,6 +51,10 @@ pub struct Cli {
     /// URL de la API de Core (por defecto https://api.foundathyon.com/core/api/v1).
     #[arg(long, global = true, env = "FDT_API_URL", value_name = "URL")]
     pub api_url: Option<String>,
+    /// Environment del proyecto (nombre, slug o id): filtra los listados de servicios y bases, elige entre
+    /// ellos por nombre y dice dónde se crean. Si no, FDT_ENVIRONMENT, luego el de .fdt.toml.
+    #[arg(long, global = true, value_name = "ENV")]
+    pub environment: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -120,8 +127,9 @@ pub enum Command {
         /// Nombre o id; sin él se pregunta (en una terminal).
         org: Option<String>,
     },
-    /// Ata este repo a una organización, proyecto y servicio (escribe .fdt.toml). Con -p y -s, el
-    /// servicio tiene que ser de ese proyecto.
+    /// Ata este repo a una organización, proyecto, environment y servicio (escribe .fdt.toml). Con -p y -s,
+    /// el servicio tiene que ser de ese proyecto; con --environment, de ese environment.
+    #[command(after_help = "Con --environment (o FDT_ENVIRONMENT) guarda ese environment del proyecto: los comandos lo usan\nsi no pasas otro (prioridad: --environment > FDT_ENVIRONMENT > .fdt.toml > el de por defecto del proyecto).\nEn una terminal, si el proyecto tiene varios environments, pregunta cuál.\n\nEjemplos:\n  fdt link -p tienda -s tienda-web\n  fdt link -p tienda --environment dev -s tienda-web-dev")]
     Link {
         /// Proyecto (nombre o id).
         #[arg(long, short = 'p')]
@@ -153,6 +161,12 @@ pub enum Command {
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
+    },
+    /// Environments de un proyecto (production, dev, staging…): cada uno con sus servicios y bases.
+    #[command(after_help = "El proyecto es -p o el de .fdt.toml. Leer vale con cualquier token; crear, renombrar, cambiar el de\npor defecto, borrar y mover recursos (fdt service move, fdt db move) piden nivel admin.\nSi la organización no tiene environments activados, list lo dice y lo demás falla con\nprojects.environments.disabled (exit 4): todo vive en el de por defecto.\n\nEjemplos:\n  fdt environment list -p tienda\n  fdt environment create staging -p tienda --if-not-exists\n  fdt environment rename staging qa -p tienda\n  fdt environment set-default qa -p tienda\n  fdt environment delete qa -p tienda --confirm qa\n  fdt environment delete production -p tienda --confirm production --new-default qa")]
+    Environment {
+        #[command(subcommand)]
+        command: EnvironmentCommand,
     },
     /// Servicios de deploy.
     Service {
@@ -254,8 +268,8 @@ pub enum Command {
         #[command(subcommand)]
         command: DomainsCommand,
     },
-    /// Llamada cruda y autenticada a la API, como `gh api`. {org}, {project} y {service} se reemplazan por el contexto.
-    #[command(after_help = "Con un error HTTP stdout queda vacío: el error va por stderr (en JSON con --json o sin terminal), con el cuerpo de la respuesta en error.details.body.\n\nEjemplos:\n  fdt api GET /organizations/{org}/apps\n  fdt api PATCH /organizations/{org}/deploy/services/{service} --data '{\"name\":\"API\"}'\n  fdt api POST /organizations/{org}/projects --input body.json")]
+    /// Llamada cruda y autenticada a la API, como `gh api`. {org}, {project}, {environment} y {service} se reemplazan por el contexto.
+    #[command(after_help = "Con un error HTTP stdout queda vacío: el error va por stderr (en JSON con --json o sin terminal), con el cuerpo de la respuesta en error.details.body.\n{environment} es el environment en uso (--environment, FDT_ENVIRONMENT, .fdt.toml) o el de por defecto del proyecto.\n\nEjemplos:\n  fdt api GET /organizations/{org}/apps\n  fdt api GET /projects/{project}/environments\n  fdt api PATCH /organizations/{org}/deploy/services/{service} --data '{\"name\":\"API\"}'\n  fdt api POST /organizations/{org}/projects --input body.json")]
     Api {
         /// GET, POST, PUT, PATCH o DELETE.
         method: String,
@@ -385,6 +399,59 @@ pub enum ProjectCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub enum EnvironmentCommand {
+    /// Environments del proyecto, el de por defecto primero, con cuántos servicios y bases tiene cada uno.
+    List {
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+    },
+    /// Crea un environment (1-63 caracteres, al menos una letra o un dígito). Nunca nace como el de por defecto.
+    Create {
+        name: String,
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+        /// Si ya hay uno con ese nombre (o slug), lo devuelve en vez de fallar.
+        #[arg(long)]
+        if_not_exists: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Cambia el nombre (y con él el slug) de un environment.
+    Rename {
+        /// Environment (nombre, slug o id).
+        environment: String,
+        new_name: String,
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Hace de este el environment por defecto del proyecto (donde nace lo que se crea sin --environment).
+    SetDefault {
+        environment: String,
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Borra un environment vacío (mueve o borra antes lo que tenga). Exige --confirm <nombre exacto>, también
+    /// con --dry-run. Si es el de por defecto, --new-default elige cuál pasa a serlo (sin él, en una terminal
+    /// pregunta; si no, Core elige el más antiguo).
+    Delete {
+        environment: String,
+        #[arg(long, short = 'p')]
+        project: Option<String>,
+        #[arg(long, value_name = "NOMBRE")]
+        confirm: Option<String>,
+        /// Environment que pasa a ser el de por defecto (solo al borrar el de por defecto).
+        #[arg(long, value_name = "ENV")]
+        new_default: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[derive(Args)]
 pub struct ServiceCreate {
     /// Primera parte del subdominio: la URL queda https://<subdominio>-<sufijo de la org>.<dominio>
@@ -400,18 +467,20 @@ pub struct ServiceCreate {
     /// Pone la app en este proyecto (idempotente).
     #[arg(long, short = 'p')]
     pub project: Option<String>,
-    /// Nombre visible (por defecto el de la app).
+    /// Nombre visible (por defecto el de la app). Con un environment y una app que ya tiene servicio, crea
+    /// otro servicio de la app con este nombre (único en la organización).
     #[arg(long)]
     pub name: Option<String>,
     /// Rama que se despliega (por defecto la rama por defecto del repo).
     #[arg(long)]
     pub branch: Option<String>,
-    /// Puerto en el que escucha el contenedor.
-    #[arg(long, default_value_t = 3000)]
-    pub port: u16,
-    /// Memoria en MB: 256, 512 o 1024, lo que deje el plan (Free y Starter, 256). Alias: --size.
-    #[arg(long, visible_alias = "size", default_value_t = 256)]
-    pub memory: u32,
+    /// Puerto en el que escucha el contenedor (por defecto 3000; en un servicio adicional, el del primero).
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// Memoria en MB: 256, 512 o 1024, lo que deje el plan (Free y Starter, 256). Por defecto 256; en un
+    /// servicio adicional, la del primero. Alias: --size.
+    #[arg(long, visible_alias = "size")]
+    pub memory: Option<u32>,
     /// Ruta del healthcheck (p. ej. /health).
     #[arg(long)]
     pub health_path: Option<String>,
@@ -442,12 +511,28 @@ pub struct ServiceCreate {
     /// Secreto inicial leído de un archivo: KEY=RUTA (se puede repetir).
     #[arg(long = "secret-from-file", value_name = "KEY=RUTA")]
     pub secrets_from_file: Vec<String>,
-    /// Si la app ya tiene servicio, lo devuelve en vez de fallar (lo reconoce por la app/repo, aunque Core
-    /// le haya puesto sufijo al subdominio).
+    /// Solo en otro servicio de una app que ya tiene uno: none (por defecto; espera a fdt deploy), build (lanza
+    /// el workflow en su rama) o image:<tag|sha256:…> (despliega sin build esa imagen del repositorio de la app).
+    #[arg(long, value_name = "MODO", value_parser = parse_first_deploy)]
+    pub first_deploy: Option<serde_json::Value>,
+    /// Si la app ya tiene el servicio pedido, lo devuelve en vez de fallar: lo reconoce por la app/repo (aunque
+    /// Core le haya puesto sufijo al subdominio) y, si se dan, por el environment y --name. Si varios encajan,
+    /// sale con 2 y los lista.
     #[arg(long)]
     pub if_not_exists: bool,
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// `none`, `build` or `image:<ref>` → Core's `first_deploy`.
+fn parse_first_deploy(text: &str) -> Result<serde_json::Value, String> {
+    match text.trim() {
+        "none" | "build" => Ok(serde_json::json!({"mode": text.trim()})),
+        other => match other.strip_prefix("image:").map(str::trim) {
+            Some(image) if !image.is_empty() => Ok(serde_json::json!({"mode": "image", "image": image})),
+            _ => Err(format!("«{text}» no vale: none, build o image:<tag|sha256:…>")),
+        },
+    }
 }
 
 #[derive(Args)]
@@ -496,10 +581,21 @@ pub enum ServiceCommand {
     },
     /// Crea el servicio de deploy de una app, como el panel: subdominio con el sufijo de la organización,
     /// imagen con el nombre del repo, y el workflow con el secreto del registry instalados en el repo.
-    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\nCrea el primer servicio de la app, en el environment por defecto del proyecto: si ya tiene uno, falla\n(o lo devuelve con --if-not-exists). Los demás servicios de la app (otros environments) se crean en el\npanel o con fdt api.")]
-    Create(ServiceCreate),
+    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
+    Create(Box<ServiceCreate>),
     /// Cambia ajustes (nombre, rama, puerto, memoria, healthcheck, build).
     Update(ServiceUpdate),
+    /// Mueve el servicio a otro environment de su proyecto. No cambia su URL, variables ni deploys.
+    #[command(after_help = "Ejemplos:\n  fdt service move tienda-web-dev --to dev\n  fdt service move -s tienda-web --to staging --dry-run")]
+    Move {
+        #[command(flatten)]
+        service: Svc,
+        /// Environment de destino (nombre, slug o id).
+        #[arg(long, value_name = "ENV")]
+        to: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Borra un servicio. Exige --confirm <slug exacto>, también con --dry-run.
     #[command(after_help = "No toca el repo de GitHub: allí quedan .github/workflows/foundathyon.yml y el secreto\nFOUNDATHYON_REGISTRY_TOKEN (revocado). Con auto deploy, cada push a la rama corre el workflow y falla al\nentrar al registry. Si la app tiene otros servicios, siguen usando el workflow y el secreto: no los quites (Core reescribe el workflow sin el servicio borrado). Si era el último, quítalos con:\n  git rm .github/workflows/foundathyon.yml && git commit -m \"chore: remove Foundathyon deploy\" && git push\n  gh secret delete FOUNDATHYON_REGISTRY_TOKEN --repo <dueño/repo>")]
     Delete {
@@ -684,7 +780,7 @@ pub enum DbCommand {
         /// Usuario (por defecto igual que --db-name).
         #[arg(long)]
         db_user: Option<String>,
-        /// La pone en este proyecto.
+        /// La pone en este proyecto (con --environment, el de .fdt.toml si no se pasa).
         #[arg(long, short = 'p')]
         project: Option<String>,
         #[arg(long)]
@@ -763,6 +859,16 @@ pub enum DbCommand {
         db: String,
         #[arg(long, short = 'p')]
         project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Mueve la base a otro environment de su proyecto. No cambia host, usuario ni credenciales.
+    #[command(after_help = "Ejemplos:\n  fdt db move tienda-pg --to dev\n  fdt db move tienda-pg --to staging --dry-run")]
+    Move {
+        db: String,
+        /// Environment de destino (nombre, slug o id).
+        #[arg(long, value_name = "ENV")]
+        to: String,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1001,7 +1107,7 @@ pub async fn main() {
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
-    let mut ctx = Ctx::new(cli.json, cli.no_input, cli.org, cli.api_url)?;
+    let mut ctx = Ctx::new(cli.json, cli.no_input, cli.org, cli.api_url, cli.environment)?;
     match cli.command {
         Command::Login { token, with_token, no_browser } => session::login(&mut ctx, token, with_token, no_browser).await,
         Command::Logout => session::logout(&mut ctx).await,
@@ -1036,11 +1142,27 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             ProjectCommand::Delete { project: p, confirm, dry_run } => project::delete(&ctx, p, confirm, dry_run).await,
         },
+        Command::Environment { command } => match command {
+            EnvironmentCommand::List { project: p } => environment::list(&ctx, p).await,
+            EnvironmentCommand::Create { name, project: p, if_not_exists, dry_run } => {
+                environment::create(&ctx, p, name, if_not_exists, dry_run).await
+            }
+            EnvironmentCommand::Rename { environment: e, new_name, project: p, dry_run } => {
+                environment::rename(&ctx, p, e, new_name, dry_run).await
+            }
+            EnvironmentCommand::SetDefault { environment: e, project: p, dry_run } => {
+                environment::set_default(&ctx, p, e, dry_run).await
+            }
+            EnvironmentCommand::Delete { environment: e, project: p, confirm, new_default, dry_run } => {
+                environment::delete(&ctx, environment::DeleteArgs { project: p, environment: e, confirm, new_default, dry_run }).await
+            }
+        },
         Command::Service { command } => match *command {
             ServiceCommand::List { project: p } => service::list(&ctx, p).await,
             ServiceCommand::Show { service: s } => service::show(&ctx, s.get()).await,
-            ServiceCommand::Create(args) => service::create(&ctx, args).await,
+            ServiceCommand::Create(args) => service::create(&ctx, *args).await,
             ServiceCommand::Update(args) => service::update(&ctx, args).await,
+            ServiceCommand::Move { service: s, to, dry_run } => service::move_to(&ctx, s.get(), to, dry_run).await,
             ServiceCommand::Delete { service: s, confirm, dry_run } => {
                 service::delete(&ctx, s.get(), confirm, dry_run).await
             }
@@ -1113,6 +1235,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             DbCommand::Link { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, true).await,
             DbCommand::Unlink { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, false).await,
+            DbCommand::Move { db: d, to, dry_run } => db::move_to(&ctx, d, to, dry_run).await,
             DbCommand::Rename { db: d, new_name, dry_run } => db::rename(&ctx, d, new_name, dry_run).await,
             DbCommand::Connect { db: d } => db::connect(&ctx, d).await,
             DbCommand::Trash => backups::trash(&ctx).await,
@@ -1233,5 +1356,29 @@ mod tests {
         assert!(parse(&["db", "backups", "policy", "pg", "--enable", "--every", "6h", "--copies", "3"]).is_ok());
         assert!(parse(&["db", "trash"]).is_ok());
         assert!(parse(&["db", "undelete", "pg", "--name", "pg2", "--wait"]).is_ok());
+    }
+
+    #[test]
+    fn accepts_the_environment_commands_and_flag() {
+        assert!(parse(&["environment", "list", "-p", "tienda"]).is_ok());
+        assert!(parse(&["environment", "create", "staging", "-p", "tienda", "--if-not-exists", "--dry-run"]).is_ok());
+        assert!(parse(&["environment", "rename", "staging", "qa", "-p", "tienda"]).is_ok());
+        assert!(parse(&["environment", "rename", "staging"]).is_err(), "rename needs the new name");
+        assert!(parse(&["environment", "set-default", "qa"]).is_ok());
+        assert!(parse(&["environment", "delete", "qa", "--confirm", "qa", "--new-default", "dev"]).is_ok());
+        assert!(parse(&["service", "move", "web", "--to", "dev", "--dry-run"]).is_ok());
+        assert!(parse(&["service", "move", "-s", "web", "--to", "dev"]).is_ok());
+        assert!(parse(&["service", "move", "web"]).is_err(), "move needs --to");
+        assert!(parse(&["db", "move", "pg", "--to", "dev"]).is_ok());
+        // Global: before or after the subcommand.
+        assert!(parse(&["--environment", "dev", "service", "list"]).is_ok());
+        assert!(parse(&["db", "list", "--environment", "dev"]).is_ok());
+        assert!(parse(&["link", "-p", "tienda", "--environment", "dev"]).is_ok());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--environment", "dev", "--name", "b-dev", "-e", "A=1"]).is_ok());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--first-deploy", "image:v1.2"]).is_ok());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--first-deploy", "image:"]).is_err());
+        assert!(parse(&["service", "create", "--repo", "a/b", "--first-deploy", "now"]).is_err());
+        // `fdt env` stays the variables of a service.
+        assert!(parse(&["env", "list", "web"]).is_ok());
     }
 }

@@ -7,6 +7,7 @@ use super::databases_path;
 use crate::api::{Api, enc};
 use crate::config::OrgRef;
 use crate::context::{Ctx, dry_run};
+use crate::environments::{self as envs, Scope};
 use crate::failure::{Failure, Kind, fail};
 use crate::output::{fields, s, when};
 use crate::{resolve, secrets, ui};
@@ -39,15 +40,28 @@ fn detail(d: &Value) -> String {
     ])
 }
 
+/// Keeps the databases of a list in the environment in use.
+fn keep_in(scope: Option<&Scope>, list: &mut Value) {
+    if let (Some(sc), Some(items)) = (scope, list.as_array_mut()) {
+        sc.note();
+        items.retain(|d| sc.has_database(d));
+    }
+}
+
 pub async fn list(ctx: &Ctx, project: Option<String>) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    match ctx.project_opt(&api, &org, project.as_deref()).await? {
+    let project = ctx.project_opt(&api, &org, project.as_deref()).await?;
+    let scope = ctx.environment_scope(&api, &org, project.as_ref()).await?;
+    match project {
         Some(p) => {
-            let data = api.get(&format!("/organizations/{}/projects/{}/databases", enc(&org.id), enc(&resolve::id(&p)))).await?;
+            let mut data = api.get(&format!("/organizations/{}/projects/{}/databases", enc(&org.id), enc(&resolve::id(&p)))).await?;
+            keep_in(scope.as_ref(), &mut data);
             ctx.out.print(&data, || ui::table(&HEADERS, &rows(data.as_array().map_or(&[], |v| v))))
         }
         None => {
-            let data = resolve::databases_view(&api, &org.id).await?;
+            let mut data = resolve::databases_view(&api, &org.id).await?;
+            // `used` and `limit` stay the org's: the plan counts every environment.
+            keep_in(scope.as_ref(), &mut data["databases"]);
             ctx.out.print(&data, || {
                 let limit = match data["limit"].as_i64() {
                     Some(-1) => "sin límite".to_owned(),
@@ -65,7 +79,7 @@ pub async fn list(ctx: &Ctx, project: Option<String>) -> Result<()> {
 
 pub async fn show(ctx: &Ctx, query: String) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let db = resolve::database(&api, &org.id, &query).await?;
+    let db = ctx.database(&api, &org, &query).await?;
     let data = api.get(&format!("{}/{}", databases_path(&org.id), enc(&resolve::id(&db)))).await?;
     ctx.out.print(&data, || detail(&data))
 }
@@ -85,15 +99,47 @@ pub struct CreateArgs {
     pub dry_run: bool,
 }
 
+/// The project and environment a new database goes to: `-p` (or, with an
+/// environment, the linked project) and the environment in use. Without an
+/// environment, Core puts it in the default one of the project.
+async fn placement(ctx: &Ctx, api: &Api, org: &OrgRef, project: Option<&str>) -> Result<(Option<Value>, Option<Value>)> {
+    let project = match project {
+        Some(p) => Some(resolve::project(api, &org.id, p).await?),
+        None => None,
+    };
+    let choice = ctx.environment_choice(org, project.as_ref());
+    let project = match project {
+        Some(p) => Some(p),
+        None if choice.is_some() => match ctx.project_opt(api, org, None).await? {
+            Some(p) => Some(p),
+            None => return Err(ctx.need("--project <proyecto>", "un environment es de un proyecto: di en cuál va la base")),
+        },
+        None => None,
+    };
+    let (Some(choice), Some(p)) = (choice, project.clone()) else { return Ok((project, None)) };
+    let (_, env) = envs::target(api, std::slice::from_ref(&p), &choice.query, None).await?;
+    Ok((Some(p), Some(env)))
+}
+
 pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
     let name = a.name.trim().to_lowercase();
     let view = resolve::databases_view(&api, &org.id).await?;
+    let (project, environment) = placement(ctx, &api, &org, a.project.as_deref()).await?;
     let mut data = None;
     if a.if_not_exists
         && let Some(existing) = view["databases"].as_array().into_iter().flatten().find(|d| d["name"].as_str() == Some(name.as_str()))
     {
         ui::info(&format!("La base «{name}» ya existía."));
+        if let Some(env) = &environment
+            && !envs::ids(env, "database_ids").contains(&resolve::id(existing).as_str())
+        {
+            ui::warn(&format!(
+                "La base «{name}» no está en el environment «{}»: fdt db move {name} --to {} la pasa (con permiso).",
+                s(env, "name"),
+                s(env, "slug")
+            ));
+        }
         data = Some(existing.clone());
     }
     if data.is_none() {
@@ -109,8 +155,11 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
             if let Some(v) = &a.db_user {
                 body["db_user"] = json!(v);
             }
-            if let Some(p) = &a.project {
-                body["project_id"] = json!(resolve::id(&resolve::project(&api, &org.id, p).await?));
+            if let Some(p) = &project {
+                body["project_id"] = json!(resolve::id(p));
+            }
+            if let Some(env) = &environment {
+                body["environment_id"] = json!(resolve::id(env));
             }
             if let Some(every) = a.backups_every {
                 let mut backups = json!({"enabled": true, "interval_minutes": super::backups::minutes(every)?});
@@ -126,7 +175,8 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
                 .post(&databases_path(&org.id), &body)
                 .await
                 .map_err(|e| crate::api::explain_scope(e, "crear bases de datos"))?;
-            ui::success(&format!("Base «{}» creada (provisioning).", s(&created, "name")));
+            let place = environment.as_ref().map(|e| format!(" en el environment «{}»", s(e, "name"))).unwrap_or_default();
+            ui::success(&format!("Base «{}» creada{place} (provisioning).", s(&created, "name")));
             created
         }
     };
@@ -174,7 +224,7 @@ fn check_engine(engine: &str, view: &Value) -> Result<()> {
 
 pub async fn delete(ctx: &Ctx, query: String, confirm: Option<String>, dry: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let db = resolve::database(&api, &org.id, &query).await?;
+    let db = ctx.database(&api, &org, &query).await?;
     let name = s(&db, "name");
     let path = format!("{}/{}", databases_path(&org.id), enc(&resolve::id(&db)));
     // Also in a dry run: it would pass where the real one is refused otherwise.
@@ -187,15 +237,15 @@ pub async fn delete(ctx: &Ctx, query: String, confirm: Option<String>, dry: bool
     ctx.out.print(&data, String::new)
 }
 
-async fn creds(api: &Api, org: &OrgRef, query: &str) -> Result<(Value, Value)> {
-    let db = resolve::database(api, &org.id, query).await?;
+async fn creds(ctx: &Ctx, api: &Api, org: &OrgRef, query: &str) -> Result<(Value, Value)> {
+    let db = ctx.database(api, org, query).await?;
     let data = api.get(&format!("{}/{}/credentials", databases_path(&org.id), enc(&resolve::id(&db)))).await?;
     Ok((db, data))
 }
 
 /// The full connection string (with password) of a base.
-pub async fn connection_string(api: &Api, org: &OrgRef, query: &str, public: bool) -> Result<String> {
-    let (db, c) = creds(api, org, query).await?;
+pub async fn connection_string(ctx: &Ctx, api: &Api, org: &OrgRef, query: &str, public: bool) -> Result<String> {
+    let (db, c) = creds(ctx, api, org, query).await?;
     let key = if public { "connection_string" } else { "internal_connection_string" };
     c[key].as_str().filter(|v| !v.is_empty()).map(str::to_owned).ok_or_else(|| {
         if public {
@@ -216,7 +266,7 @@ pub async fn url(ctx: &Ctx, query: String, public: bool, reveal: bool) -> Result
         .into());
     }
     let (api, org) = super::org_api(ctx).await?;
-    let url = connection_string(&api, &org, &query, public).await?;
+    let url = connection_string(ctx, &api, &org, &query, public).await?;
     if ctx.json_flag {
         crate::output::print_json(&json!({"url": url, "public": public}))
     } else {
@@ -245,12 +295,12 @@ fn mask_credentials(data: &mut Value) {
 pub async fn credentials(ctx: &Ctx, query: String, reveal: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
     let data = if reveal {
-        creds(&api, &org, &query).await?.1
+        creds(ctx, &api, &org, &query).await?.1
     } else {
         // Without --reveal the password is not shown, so it is not fetched
         // either: the base itself carries the rest. A read token, which Core
         // keeps away from …/credentials (403 cli.token_level), sees it too.
-        let db = resolve::database(&api, &org.id, &query).await?;
+        let db = ctx.database(&api, &org, &query).await?;
         let mut data = json!({"password": secrets::MASK});
         for key in ["username", "db_name", "port", "internal_host", "public_host", "public_access", "internal_connection_string", "connection_string"] {
             if !db[key].is_null() {
@@ -298,7 +348,7 @@ pub async fn set_credentials(
         return Err(fail(Kind::Usage, "Indica --user y/o la contraseña (--password-stdin o --password-from-env)."));
     }
     let (api, org) = super::org_api(ctx).await?;
-    let db = resolve::database(&api, &org.id, &query).await?;
+    let db = ctx.database(&api, &org, &query).await?;
     let name = s(&db, "name");
     let path = format!("{}/{}/credentials", databases_path(&org.id), enc(&resolve::id(&db)));
     let mut body = json!({});
@@ -323,7 +373,7 @@ pub async fn set_credentials(
 
 pub async fn link(ctx: &Ctx, query: String, project: Option<String>, dry: bool, on: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
-    let db = resolve::database(&api, &org.id, &query).await?;
+    let db = ctx.database(&api, &org, &query).await?;
     let p = ctx.project(&api, &org, project.as_deref()).await?;
     let base = format!("/organizations/{}/projects/{}/databases", enc(&org.id), enc(&resolve::id(&p)));
     let (method, path, body) = if on {
@@ -345,6 +395,23 @@ pub async fn link(ctx: &Ctx, query: String, project: Option<String>, dry: bool, 
     ctx.out.print(&out, String::new)
 }
 
+/// `PUT /projects/{p}/environments/{env}/resources` with the base: it leaves
+/// the environment it was in. Host, user and credentials stay.
+pub async fn move_to(ctx: &Ctx, query: String, to: String, dry: bool) -> Result<()> {
+    let (api, org) = super::org_api(ctx).await?;
+    let db = ctx.database(&api, &org, &query).await?;
+    let name = s(&db, "name");
+    let id = resolve::id(&db);
+    let owners: Vec<String> = db["project_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    if owners.is_empty() {
+        return Err(Failure::new(Kind::Usage, format!("La base «{name}» no es de ningún proyecto: no está en ningún environment.")).hint(format!("fdt db link {name} -p <proyecto>")).into());
+    }
+    let projects: Vec<Value> = resolve::projects(&api, &org.id).await?.into_iter().filter(|p| owners.contains(&resolve::id(p))).collect();
+    let current = envs::project_holding(&api, &projects, |e| envs::ids(e, "database_ids").contains(&id.as_str())).await?;
+    let (project, target) = envs::target(&api, &projects, &to, None).await?;
+    super::move_resource(ctx, &api, super::Moved { action: "db move", kind: "base", name: &name, key: "database_ids", id: &id, project: &project, target: &target, current: current.map(|c| c.2), dry }).await
+}
+
 /// The generic hint of `deploy.database_name_taken` is for `db create`
 /// (`--if-not-exists`), which means nothing to a rename: say to pick another name.
 fn rename_taken_hint(error: anyhow::Error, new_name: &str) -> anyhow::Error {
@@ -363,7 +430,7 @@ pub async fn rename(ctx: &Ctx, query: String, new_name: String, dry: bool) -> Re
         return Err(fail(Kind::Usage, "Indica el nombre nuevo de la base."));
     }
     let (api, org) = super::org_api(ctx).await?;
-    let db = resolve::database(&api, &org.id, &query).await?;
+    let db = ctx.database(&api, &org, &query).await?;
     let path = format!("{}/{}", databases_path(&org.id), enc(&resolve::id(&db)));
     let body = json!({"name": new_name});
     if dry {
@@ -379,7 +446,7 @@ pub async fn connect(ctx: &Ctx, query: String) -> Result<()> {
         return Err(fail(Kind::Usage, "fdt db connect abre un cliente interactivo: necesita una terminal. Para scripts usa fdt db url --public."));
     }
     let (api, org) = super::org_api(ctx).await?;
-    let (db, c) = creds(&api, &org, &query).await?;
+    let (db, c) = creds(ctx, &api, &org, &query).await?;
     let public = c["public_host"].as_str().filter(|h| !h.is_empty()).ok_or_else(|| {
         fail(Kind::Error, format!("La base «{}» no tiene acceso público: no se puede conectar desde tu máquina.", s(&db, "name")))
     })?;

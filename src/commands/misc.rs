@@ -4,6 +4,7 @@
 use crate::api::{Api, api_error};
 use crate::config::{self, Link, OrgRef};
 use crate::context::{Ctx, org_ref};
+use crate::environments::{self, Choice, Scope, Source};
 use crate::failure::{Failure, Kind, fail, failure_of, report};
 use crate::output::{fields, s};
 use crate::{resolve, secrets, ui};
@@ -60,8 +61,14 @@ pub async fn link(ctx: &Ctx, project: Option<String>, service: Option<String>) -
         }
         None => None,
     };
+    let environment = link_environment(ctx, &api, &org, project.as_ref()).await?;
+    // With an environment the service is looked for in it, and one outside it is refused.
+    let scope = environment.as_ref().map(|e| Scope {
+        choice: Choice { query: resolve::id(e), source: Source::Flag },
+        environments: vec![e.clone()],
+    });
     let service = match service {
-        Some(q) => Some(resolve::service(&api, &org.id, &q).await?),
+        Some(q) => Some(resolve::service(&api, &org.id, &q, scope.as_ref()).await?),
         None => None,
     };
     // A service of another project would leave .fdt.toml pointing at two
@@ -85,13 +92,50 @@ pub async fn link(ctx: &Ctx, project: Option<String>, service: Option<String>) -
         project_name: project.as_ref().map(|p| s(p, "name")),
         service: service.as_ref().map(resolve::id),
         service_name: service.as_ref().map(|v| s(v, "slug")),
+        environment: environment.as_ref().map(resolve::id),
+        environment_name: environment.as_ref().map(|e| s(e, "name")),
     };
     let path = config::link_target(&ctx.cwd);
     config::write_link(&path, &link)?;
-    ui::success(&format!("{} apunta a {}{}{}.", path.display(), org.name,
+    ui::success(&format!("{} apunta a {}{}{}{}.", path.display(), org.name,
         link.project_name.as_ref().map(|p| format!(" / {p}")).unwrap_or_default(),
+        link.environment_name.as_ref().map(|e| format!(" / {e}")).unwrap_or_default(),
         link.service_name.as_ref().map(|p| format!(" / {p}")).unwrap_or_default()));
     ctx.out.print(&json!({"path": path, "link": link}), String::new)
+}
+
+/// The environment `fdt link` writes: `--environment` or `FDT_ENVIRONMENT`
+/// (never the old `.fdt.toml`, which is being replaced), checked in the
+/// project; at a terminal, asked when the project has several.
+async fn link_environment(ctx: &Ctx, api: &Api, org: &OrgRef, project: Option<&Value>) -> Result<Option<Value>> {
+    let choice = environments::choose(ctx.environment_flag.as_deref(), ctx.environment_var.as_deref(), None, &org.id);
+    match (choice, project) {
+        (Some(c), Some(p)) => {
+            let view = environments::list(api, &resolve::id(p)).await?;
+            let env = view.pick(&c.query, &s(p, "name"))?;
+            view.require_enabled()?;
+            Ok(Some(env))
+        }
+        (Some(c), None) => Err(ctx.need(
+            "--project <proyecto>",
+            &format!("el environment «{}» ({}) es de un proyecto", c.query, c.source.label()),
+        )),
+        (None, Some(p)) if ctx.interactive => {
+            let view = environments::list(api, &resolve::id(p)).await?;
+            if !view.enabled || view.environments.len() < 2 {
+                return Ok(None);
+            }
+            let mut labels: Vec<String> = view
+                .environments
+                .iter()
+                .map(|e| if e["is_default"] == true { format!("{} (por defecto)", s(e, "name")) } else { s(e, "name") })
+                .collect();
+            labels.push("(ninguno: todos los environments)".into());
+            let i = ui::select("Environment", &labels)?;
+            Ok(view.environments.get(i).cloned())
+        }
+        (None, _) => Ok(None),
+    }
 }
 
 pub fn unlink(ctx: &Ctx) -> Result<()> {
@@ -129,6 +173,13 @@ pub fn context(ctx: &Ctx) -> Result<()> {
     };
     let cred = token.as_ref().and_then(|t| t.key.as_ref()).and_then(|k| ctx.config.credentials.get(k));
     let (org, org_from) = org_source(ctx);
+    let (environment, env_source) = ctx.environment_source();
+    // Without one, new things go to the default environment of the project.
+    let env_from = match (&environment, ctx.link_value(|l| l.project.clone())) {
+        (Some(_), _) => env_source.label(),
+        (None, Some(_)) => environments::Source::Default.label(),
+        (None, None) => "ninguno",
+    };
     let data = json!({
         "version": crate::VERSION,
         "api_url": ctx.api_url()?, "api_url_source": api_source,
@@ -141,6 +192,7 @@ pub fn context(ctx: &Ctx) -> Result<()> {
         "org": org, "org_source": org_from,
         "project": ctx.link_value(|l| l.project_name.clone().or(l.project.clone())),
         "service": ctx.link_value(|l| l.service_name.clone().or(l.service.clone())),
+        "environment": environment, "environment_source": env_from,
         "link": ctx.link.as_ref().map(|(p, _)| p.clone()),
         "config_dir": ctx.home, "working_directory": ctx.cwd,
         "keyring": secrets::keyring_available(),
@@ -154,6 +206,7 @@ pub fn context(ctx: &Ctx) -> Result<()> {
             }),
             ("organización", format!("{} ({org_from})", s(&data, "org"))),
             ("proyecto", s(&data, "project")),
+            ("environment", format!("{} ({env_from})", s(&data, "environment"))),
             ("servicio", s(&data, "service")),
             ("link", s(&data, "link")),
         ])
@@ -163,8 +216,9 @@ pub fn context(ctx: &Ctx) -> Result<()> {
 pub async fn status(ctx: &Ctx, project: Option<String>) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
     let project = ctx.project_opt(&api, &org, project.as_deref()).await?;
-    let services = super::service::of_project(&api, &org.id, project.as_ref()).await?;
-    let databases = match &project {
+    let scope = ctx.environment_scope(&api, &org, project.as_ref()).await?;
+    let mut services = super::service::of_project(&api, &org.id, project.as_ref()).await?;
+    let mut databases = match &project {
         Some(p) => api
             .get(&format!("/organizations/{}/projects/{}/databases", crate::api::enc(&org.id), crate::api::enc(&resolve::id(p))))
             .await?
@@ -173,13 +227,20 @@ pub async fn status(ctx: &Ctx, project: Option<String>) -> Result<()> {
             .unwrap_or_default(),
         None => resolve::databases(&api, &org.id).await?,
     };
+    if let Some(sc) = &scope {
+        sc.note();
+        services.retain(|v| sc.has_service(v));
+        databases.retain(|d| sc.has_database(d));
+    }
+    let environment = scope.as_ref().map(Scope::label);
     super::service::warn_paused(&services);
-    let data = json!({"org": org, "project": project, "services": services, "databases": databases});
+    let data = json!({"org": org, "project": project, "environment": environment, "services": services, "databases": databases});
     ctx.out.print(&data, || {
         let header = format!(
-            "{}{}",
+            "{}{}{}",
             org.name,
-            project.as_ref().map(|p| format!(" / {}", s(p, "name"))).unwrap_or_default()
+            project.as_ref().map(|p| format!(" / {}", s(p, "name"))).unwrap_or_default(),
+            environment.as_ref().map(|e| format!(" / {e}")).unwrap_or_default()
         );
         let dbs: Vec<Vec<String>> = databases.iter().map(|d| vec![s(d, "name"), s(d, "engine"), ui::status(&s(d, "status"))]).collect();
         format!(
@@ -249,13 +310,22 @@ pub async fn doctor(ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Replaces `{org}`, `{project}` and `{service}` with ids from the context.
+/// Replaces `{org}`, `{project}`, `{environment}` and `{service}` with ids
+/// from the context. `{environment}` is the one in use, or the project's default.
 async fn fill(ctx: &Ctx, api: &Api, path: &str) -> Result<String> {
     let mut out = path.to_owned();
-    if out.contains("{org}") || out.contains("{project}") || out.contains("{service}") {
+    if ["{org}", "{project}", "{environment}", "{service}"].iter().any(|k| out.contains(k)) {
         let org = ctx.org(api).await?;
-        if out.contains("{project}") {
+        if out.contains("{project}") || out.contains("{environment}") {
             let p = ctx.project(api, &org, None).await?;
+            if out.contains("{environment}") {
+                let view = environments::list(api, &resolve::id(&p)).await?;
+                let env = match ctx.environment_choice(&org, Some(&p)) {
+                    Some(c) => view.pick(&c.query, &s(&p, "name"))?,
+                    None => view.default_environment().cloned().ok_or_else(|| fail(Kind::NotFound, "El proyecto no tiene environments."))?,
+                };
+                out = out.replace("{environment}", &resolve::id(&env));
+            }
             out = out.replace("{project}", &resolve::id(&p));
         }
         if out.contains("{service}") {

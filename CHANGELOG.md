@@ -5,6 +5,8 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 - Deploys en cola y etiquetas internas de Core 1.85.0 ([fundathyon/core#211](https://github.com/fundathyon/core/pull/211)): un deployment que espera hueco por el límite de deploys simultáneos de la organización (`queued` con `waiting_reason: "org_concurrency_limit"`) hace que `fdt deploy|redeploy|rollback --wait` diga «En cola: tu organización ya tiene N deploys en curso (máximo de tu plan). Empieza en cuanto termine uno.» (N de `GET …/deploy/limits`) y siga esperando; `--timeout` cuenta la cola (lo dice la ayuda) y, si se acaba, el 8 dice que sigue en cola. Con `--json`, `waiting_reason` pasa tal cual. `fdt deploys`, `fdt service list|show` y `fdt status` lo muestran como «en cola (límite de la organización)». `fdt org usage` añade «Deploys simultáneos» (con los que esperan) e «Imágenes por repositorio» si Core los da (`deploy_limits` en `--json`); con un Core anterior, nada cambia. `fdt versions` oculta las etiquetas `fd-keep-…` y `fdt deploy <versión>`/`fdt create-version` las rechazan (exit 2). Skills `fdt-troubleshoot` (0.10.0, qué hacer con un deploy en cola), `fdt-org` (0.4.0), `fdt-basics` (0.10.1) y `fdt-deploy` (0.10.1) ([#35](https://github.com/fundathyon/fdt-cli/pull/35)).
 
 ## [0.4.0] - 2026-12-12

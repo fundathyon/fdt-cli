@@ -3033,3 +3033,447 @@ async fn link_saves_the_environment_and_checks_the_service_is_in_it() {
     let disabled = off.run(&["link", "-p", "tienda", "--environment", "production"]).await;
     assert_eq!(disabled.code, 4, "{}", disabled.stderr);
 }
+
+// ---------------------------------------------------------------- versions
+
+const REPO_URL: &str = "https://github.com/acme/api.git";
+const WORKFLOW_WITH_TAGS: &str = "on:\n  push:\n    branches: [\"main\"]\n    tags: [\"**\"]\n";
+
+/// Runs the system git in `dir` without the user's global or system config.
+fn git(env: &Env, dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", env.home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The cwd as a repo whose origin is github.com/acme/api, with no commits.
+fn repo_without_commits(env: &Env) {
+    let dir = env.cwd.path();
+    git(env, dir, &["init", "--quiet", "-b", "main"]);
+    git(env, dir, &["remote", "add", "origin", REPO_URL]);
+}
+
+/// The cwd as a repo of github.com/acme/api with `main` pushed to a local
+/// bare repository (`insteadOf` sends the GitHub URL there: no network).
+/// The returned folder is the remote.
+fn pushed_repo(env: &Env, workflow: Option<&str>) -> TempDir {
+    let bare = TempDir::new().unwrap();
+    git(env, bare.path(), &["init", "--quiet", "--bare", "-b", "main"]);
+    repo_without_commits(env);
+    let dir = env.cwd.path();
+    git(env, dir, &["config", "user.name", "Ana"]);
+    git(env, dir, &["config", "user.email", "ana@acme.dev"]);
+    git(env, dir, &["config", &format!("url.{}.insteadOf", bare.path().display()), REPO_URL]);
+    std::fs::write(dir.join("app.txt"), "v1\n").unwrap();
+    if let Some(yaml) = workflow {
+        std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+        std::fs::write(dir.join(".github/workflows/foundathyon.yml"), yaml).unwrap();
+    }
+    git(env, dir, &["add", "."]);
+    git(env, dir, &["commit", "--quiet", "-m", "first"]);
+    git(env, dir, &["push", "--quiet", "origin", "main"]);
+    bare
+}
+
+/// `with_environments` where api (production) has trigger tag and runs v1.3.0.
+async fn with_tag_service(env: Env) -> Env {
+    let env = with_environments(env, true).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([
+            {"id": SVC, "slug": "api", "name": "API", "status": "live", "app_id": "app1", "environment_id": E_PROD,
+             "url": "https://api-acme.x", "trigger": "tag", "current_version": "v1.3.0", "branch": "main", "auto_deploy": true},
+            {"id": SVC_DEV, "slug": "api-dev", "name": "API dev", "status": "live", "app_id": "app1", "environment_id": E_DEV,
+             "url": "https://api-dev-acme.x", "trigger": "branch", "current_version": null, "branch": "develop", "auto_deploy": true},
+        ])))
+        .with_priority(2)
+        .mount(&env.server)
+        .await;
+    env
+}
+
+fn version_item(version: &str) -> Value {
+    json!({"version": version, "digest": format!("sha256:{}", "a".repeat(64)), "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+        "pushed_at": "2026-12-12T10:00:00Z", "in_use_by": [{"id": SVC, "name": "API", "environment_id": E_PROD, "environment_name": "production"}]})
+}
+
+async fn mount_deploy_version(env: &Env, service: &str, version: &str) {
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{service}/deploy-version")))
+        .and(body_json(json!({"version": version})))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true, "status_code": 202,
+            "data": {"id": "dep9", "service_id": service, "status": "queued", "source": "version", "version": version}})))
+        .mount(&env.server)
+        .await;
+}
+
+#[tokio::test]
+async fn versions_lists_the_app_of_the_repo_and_where_each_one_runs() {
+    let env = with_tag_service(Env::new().await).await;
+    repo_without_commits(&env);
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/versions")))
+        .and(query_param("q", "1.4"))
+        .and(query_param("limit", "5"))
+        .respond_with(ok(json!({"items": [version_item("v1.4.0")], "total": 7})))
+        .expect(2)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["versions", "-q", "1.4", "-n", "5"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!(out["app"]["repository"], "acme/api");
+    assert_eq!(out["total"], 7);
+    assert_eq!(out["items"][0]["in_use_by"][0]["environment_name"], "production");
+    assert!(run.stderr.contains("acme/api (git remote)"), "{}", run.stderr);
+    // --app outside any repo.
+    let other = Env { home: TempDir::new().unwrap(), cwd: TempDir::new().unwrap(), server: MockServer::start().await };
+    let by_flag = env.run_in(other.cwd.path(), &["versions", "--app", "acme/api", "-q", "1.4", "-n", "5"], &[("FDT_TOKEN", TOKEN)], None).await;
+    assert_eq!(by_flag.code, 0, "{}", by_flag.stderr);
+    // Nothing names the app: exit 2 saying which flag.
+    let none = env.run_in(other.cwd.path(), &["versions", "--no-input"], &[("FDT_TOKEN", TOKEN)], None).await;
+    assert_eq!(none.code, 2, "{}", none.stderr);
+    assert!(none.error()["message"].as_str().unwrap().contains("--app"));
+    assert!(env.run(&["versions", "-n", "500"]).await.code == 2);
+}
+
+#[tokio::test]
+async fn versions_of_an_app_without_registry_say_why() {
+    let env = with_tag_service(Env::new().await).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/versions")))
+        .respond_with(err(503, "deploy.registry_not_configured"))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["versions", "--app", "acme/api"]).await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert_eq!(run.error()["scope"], "deploy.registry_not_configured");
+    assert!(run.error()["hint"].as_str().unwrap().contains("registry"));
+}
+
+#[tokio::test]
+async fn deploy_a_version_finds_the_service_from_the_repo_project_and_environment() {
+    let env = with_tag_service(Env::new().await).await;
+    repo_without_commits(&env);
+    mount_deploy_version(&env, SVC, "v1.4.0").await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}/deployments/dep9")))
+        .respond_with(ok(json!({"deployment": {"id": "dep9", "status": "live", "phase": "live", "version": "v1.4.0"}})))
+        .mount(&env.server)
+        .await;
+    // D21: no terminal and no environment → it fails naming the flag, sending nothing.
+    let missing = env.run(&["deploy", "v1.4.0"]).await;
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    let e = missing.error();
+    assert_eq!(e["kind"], "missing_input");
+    assert!(e["message"].as_str().unwrap().contains("--environment"), "{e}");
+    assert_eq!(e["details"]["candidates"], json!(["production", "dev"]));
+    assert!(requests_to(&env, "POST").await.is_empty());
+    // The app's only project is used; the environment picks the service.
+    let dry = env.run(&["deploy", "v1.4.0", "--environment", "production", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let d = dry.json();
+    assert_eq!(d["path"], format!("/organizations/{ORG}/deploy/services/{SVC}/deploy-version"));
+    assert_eq!(d["body"], json!({"version": "v1.4.0"}));
+    assert_eq!(d["service"]["slug"], "api");
+    assert_eq!(d["environment"]["name"], "production");
+    assert!(requests_to(&env, "POST").await.is_empty(), "a dry run sends nothing");
+    let run = env.run(&["deploy", "v1.4.0", "-p", "tienda", "--environment", "production", "--wait"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["status"], "live");
+    assert_eq!(run.json()["version"], "v1.4.0");
+    // FDT_ENVIRONMENT counts as saying it; a branch service gets a warning.
+    mount_deploy_version(&env, SVC_DEV, "v1.4.0").await;
+    let dev = env.run_with(&["deploy", "v1.4.0"], &[("FDT_TOKEN", TOKEN), ("FDT_ENVIRONMENT", "dev")], None).await;
+    assert_eq!(dev.code, 0, "{}", dev.stderr);
+    assert_eq!(dev.json()["service_id"], SVC_DEV);
+    assert!(dev.stderr.contains("trigger branch"), "{}", dev.stderr);
+    // An environment without a service of the app.
+    let other = env.run(&["deploy", "v1.4.0", "--environment", "staging"]).await;
+    assert_eq!(other.code, 5, "{}", other.stderr);
+    // Version names Core would not take never leave fdt.
+    let bad = env.run(&["deploy", "-s", "api", "@@@"]).await;
+    assert_eq!((bad.code, bad.error()["scope"].as_str()), (2, Some("deploy.invalid_version")), "{}", bad.stderr);
+}
+
+#[tokio::test]
+async fn deploy_a_version_asks_for_the_project_or_the_service_when_there_are_several() {
+    let env = with_tag_service(Env::new().await).await;
+    repo_without_commits(&env);
+    // The app in two projects.
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps")))
+        .respond_with(ok(json!([{"id": "app1", "name": "api", "repository": {"full_name": "acme/api"}, "project_ids": [PROJECT, "p2"]}])))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects")))
+        .respond_with(ok(json!([{"id": PROJECT, "name": "Tienda"}, {"id": "p2", "name": "Otra"}])))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["deploy", "v1.4.0", "--environment", "production", "--no-input"]).await;
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.error()["message"].as_str().unwrap().contains("--project"));
+    assert_eq!(run.error()["details"]["candidates"], json!(["Tienda", "Otra"]));
+    // Two services of the app in the environment: listed, never one at random.
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([
+            {"id": SVC, "slug": "api", "name": "API", "status": "live", "app_id": "app1", "environment_id": E_PROD, "trigger": "tag"},
+            {"id": "s3", "slug": "api-canary", "name": "API canary", "status": "live", "app_id": "app1", "environment_id": E_PROD, "trigger": "tag"},
+        ])))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    let several = env.run(&["deploy", "v1.4.0", "-p", "tienda", "--environment", "production"]).await;
+    assert_eq!(several.code, 2, "{}", several.stderr);
+    assert_eq!(several.error()["kind"], "ambiguous");
+    assert_eq!(several.error()["details"]["candidates"].as_array().unwrap().len(), 2);
+    let wrong_project = env.run(&["deploy", "v1.4.0", "-p", "nope", "--environment", "production"]).await;
+    assert_eq!(wrong_project.code, 5, "{}", wrong_project.stderr);
+}
+
+#[tokio::test]
+async fn deploy_keeps_its_old_usage_and_takes_a_version_with_the_service() {
+    let env = with_tag_service(Env::new().await).await;
+    mount_deploy_version(&env, SVC, "v1.4.0").await;
+    mount_deploy_version(&env, SVC_DEV, "release/1.2").await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC_DEV}/deploy")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true,
+            "data": {"dispatched": false, "reason": "image_up_to_date", "deployment": {"id": "dep1", "status": "queued"}}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    // The old usage: a branch service deploys its branch.
+    let old = env.run(&["deploy", "api-dev"]).await;
+    assert_eq!(old.code, 0, "{}", old.stderr);
+    assert_eq!(old.json()["reason"], "image_up_to_date");
+    // A tag service refuses the branch deploy before sending, saying what to run.
+    let tag = env.run(&["deploy", "api"]).await;
+    assert_eq!(tag.code, 1, "{}", tag.stderr);
+    assert_eq!(tag.error()["scope"], "deploy.trigger_is_tag");
+    assert!(tag.error()["message"].as_str().unwrap().contains("fdt deploy -s api <versión>"));
+    assert!(env.run(&["deploy", "api", "--dry-run"]).await.code == 1);
+    // Service and version: as two arguments, or -s and one.
+    let both = env.run(&["deploy", "api", "v1.4.0"]).await;
+    assert_eq!((both.code, both.json()["version"].as_str()), (0, Some("v1.4.0")), "{}", both.stderr);
+    let flag = env.run(&["deploy", "-s", "api-dev", "release/1.2"]).await;
+    assert_eq!(flag.code, 0, "{}", flag.stderr);
+    // In a linked repo, the version goes to the linked service.
+    write_link(&env, None);
+    let linked = env.run(&["deploy", "v1.4.0"]).await;
+    assert_eq!((linked.code, linked.json()["service_id"].as_str()), (0, Some(SVC)), "{}", linked.stderr);
+    // Misuse.
+    assert_eq!(env.run(&["deploy", "api", "v1.4.0", "--rebuild"]).await.code, 2);
+    assert_eq!(env.run(&["deploy", "api-dev", "--app", "acme/api"]).await.code, 2);
+    assert_eq!(env.run(&["deploy", "-s", "api", "api", "v1"]).await.code, 2);
+}
+
+#[tokio::test]
+async fn a_service_called_like_a_version_still_deploys_its_branch() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([{"id": SVC, "slug": "v2-acme", "name": "v2", "status": "live", "app_id": "app1", "trigger": "branch", "latest_deployment": null}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}/deploy")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"success": true,
+            "data": {"dispatched": true, "reason": "new_commits", "deployment": null}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["deploy", "v2-acme"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn deploy_version_errors_say_what_to_run() {
+    let env = with_tag_service(Env::new().await).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}/deploy-version")))
+        .respond_with(err(404, "deploy.version_not_found"))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["deploy", "-s", "api", "v9.9.9"]).await;
+    assert_eq!(run.code, 5, "{}", run.stderr);
+    let e = run.error();
+    assert_eq!(e["scope"], "deploy.version_not_found");
+    assert!(e["hint"].as_str().unwrap().contains("fdt versions") && e["hint"].as_str().unwrap().contains("fdt create-version"));
+}
+
+#[tokio::test]
+async fn service_create_and_update_send_the_trigger() {
+    let env = with_tag_service(Env::new().await).await;
+    let dry = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api-rel", "--trigger", "tag", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(dry.json()["body"]["trigger"], "tag");
+    assert!(dry.stderr.contains("fdt create-version"), "{}", dry.stderr);
+    let build = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api-rel", "--trigger", "tag", "--first-deploy", "build"]).await;
+    assert_eq!((build.code, build.error()["scope"].as_str()), (2, Some("deploy.invalid_first_deploy")), "{}", build.stderr);
+    Mock::given(method("PATCH"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC_DEV}")))
+        .and(body_json(json!({"trigger": "tag"})))
+        .respond_with(ok(json!({"id": SVC_DEV, "slug": "api-dev", "trigger": "tag", "current_version": null,
+            "workflow": {"mode": "commit", "status": "committed", "commit_sha": "abcdef1234", "pull_request_url": null, "error": null}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let update = env.run(&["service", "update", "api-dev", "--trigger", "tag"]).await;
+    assert_eq!(update.code, 0, "{}", update.stderr);
+    assert_eq!(update.json()["trigger"], "tag");
+    assert!(update.stderr.contains("git pull") && update.stderr.contains("abcdef1"), "{}", update.stderr);
+    Mock::given(method("PATCH"))
+        .respond_with(err(400, "deploy.invalid_trigger"))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    let invalid = env.run(&["service", "update", "api-dev", "--trigger", "branch"]).await;
+    assert_eq!(invalid.error()["hint"], "--trigger branch o --trigger tag");
+}
+
+// ---------------------------------------------------------------- create-version
+
+fn remote_tag(env: &Env, bare: &TempDir, tag: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["--git-dir", &bare.path().display().to_string(), "rev-parse", "--verify", "--quiet", &format!("refs/tags/{tag}^{{commit}}")])
+        .env("HOME", env.home.path())
+        .output()
+        .unwrap();
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[tokio::test]
+async fn create_version_tags_head_pushes_only_the_tag_and_never_deploys() {
+    let env = with_tag_service(Env::new().await).await;
+    let bare = pushed_repo(&env, Some(WORKFLOW_WITH_TAGS));
+    let head = git(&env, env.cwd.path(), &["rev-parse", "HEAD"]);
+    // Dry run: every check, nothing created.
+    let dry = env.run(&["create-version", "v1.4.0", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let d = dry.json();
+    assert_eq!((d["commit"].as_str(), d["would"]["create_tag"].as_bool(), d["would"]["push"].as_bool()), (Some(head.as_str()), Some(true), Some(true)));
+    assert_eq!(d["app"]["repository"], "acme/api");
+    assert_eq!(d["tag_services"][0]["slug"], "api");
+    assert_eq!(d["warnings"], json!([]));
+    assert!(git(&env, env.cwd.path(), &["tag", "--list"]).is_empty() && remote_tag(&env, &bare, "v1.4.0").is_none());
+    // The real one: an annotated tag on HEAD, on the remote.
+    let run = env.run(&["create-version", "v1.4.0"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!((out["created"].as_bool(), out["pushed"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(remote_tag(&env, &bare, "v1.4.0").as_deref(), Some(head.as_str()));
+    assert_eq!(git(&env, env.cwd.path(), &["cat-file", "-t", "v1.4.0"]), "tag", "annotated");
+    assert!(run.stderr.contains("fdt deploy -s api v1.4.0"), "{}", run.stderr);
+    assert!(requests_to(&env, "POST").await.is_empty(), "creating a version deploys nothing");
+    // Again: it exists; --if-not-exists takes it (same commit) and does nothing.
+    let again = env.run(&["create-version", "v1.4.0"]).await;
+    assert_eq!((again.code, again.error()["scope"].as_str()), (1, Some("fdt.version_exists")), "{}", again.stderr);
+    let same = env.run(&["create-version", "v1.4.0", "--if-not-exists"]).await;
+    assert_eq!(same.code, 0, "{}", same.stderr);
+    assert_eq!((same.json()["created"].as_bool(), same.json()["pushed"].as_bool()), (Some(false), Some(false)));
+    // A name Core would sanitize is shown as the registry will have it.
+    let slash = env.run(&["create-version", "release/1.2", "--dry-run"]).await;
+    assert_eq!(slash.json()["image_version"], "release-1.2");
+}
+
+#[tokio::test]
+async fn create_version_refuses_dirty_trees_unpushed_commits_and_bad_names() {
+    let env = with_tag_service(Env::new().await).await;
+    let bare = pushed_repo(&env, Some(WORKFLOW_WITH_TAGS));
+    let dir = env.cwd.path();
+    // Not a repo, a bad name.
+    let outside = TempDir::new().unwrap();
+    let no_repo = env.run_in(outside.path(), &["create-version", "v1"], &[("FDT_TOKEN", TOKEN)], None).await;
+    assert_eq!(no_repo.code, 2, "{}", no_repo.stderr);
+    assert_eq!(env.run(&["create-version", "v1 beta"]).await.code, 2);
+    // Changes not committed.
+    std::fs::write(dir.join("app.txt"), "v2\n").unwrap();
+    let dirty = env.run(&["create-version", "v1.5.0"]).await;
+    assert_eq!((dirty.code, dirty.error()["scope"].as_str()), (1, Some("fdt.dirty_worktree")), "{}", dirty.stderr);
+    assert_eq!(dirty.error()["details"]["changes"].as_array().unwrap().len(), 1);
+    let allowed = env.run(&["create-version", "v1.5.0", "--allow-dirty", "--dry-run"]).await;
+    assert_eq!(allowed.code, 0, "{}", allowed.stderr);
+    assert!(allowed.json()["warnings"][0].as_str().unwrap().contains("sin commitear"));
+    // A commit the remote does not have.
+    git(&env, dir, &["commit", "--quiet", "-am", "second"]);
+    let unpushed = env.run(&["create-version", "v1.5.0"]).await;
+    assert_eq!((unpushed.code, unpushed.error()["scope"].as_str()), (1, Some("fdt.commit_not_pushed")), "{}", unpushed.stderr);
+    assert!(unpushed.error()["hint"].as_str().unwrap().contains("git push origin"));
+    // --ref names a pushed one: the tag goes there.
+    let pushed = git(&env, dir, &["rev-parse", "origin/main"]);
+    let by_ref = env.run(&["create-version", "v1.5.0", "--ref", "origin/main"]).await;
+    assert_eq!(by_ref.code, 0, "{}", by_ref.stderr);
+    assert_eq!(remote_tag(&env, &bare, "v1.5.0").as_deref(), Some(pushed.as_str()));
+    // The same name on another commit: never, even with --if-not-exists.
+    git(&env, dir, &["push", "--quiet", "origin", "main"]);
+    let moved = env.run(&["create-version", "v1.5.0", "--if-not-exists"]).await;
+    assert_eq!(moved.code, 1, "{}", moved.stderr);
+    assert!(moved.error()["message"].as_str().unwrap().contains("No apunta al commit pedido"));
+    let missing_remote = env.run(&["create-version", "v1.6.0", "--remote", "upstream"]).await;
+    assert_eq!(missing_remote.code, 2, "{}", missing_remote.stderr);
+}
+
+#[tokio::test]
+async fn create_version_warns_when_nothing_will_build_the_image_and_wait_refuses() {
+    let env = with_environments(Env::new().await, true).await; // services without trigger tag
+    let bare = pushed_repo(&env, Some("on:\n  push:\n    branches: [\"main\"]\n"));
+    let dry = env.run(&["create-version", "v2.0.0", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let warnings = dry.json()["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert!(warnings.iter().any(|w| w.contains("no escucha tags")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("ningún servicio con trigger tag")), "{warnings:?}");
+    let wait = env.run(&["create-version", "v2.0.0", "--wait"]).await;
+    assert_eq!((wait.code, wait.error()["scope"].as_str()), (1, Some("fdt.version_not_buildable")), "{}", wait.stderr);
+    assert!(remote_tag(&env, &bare, "v2.0.0").is_none(), "nothing was pushed");
+    assert!(git(&env, env.cwd.path(), &["tag", "--list"]).is_empty());
+    // Without a session it still works on git, saying it could not check.
+    let anonymous = env.run_with(&["create-version", "v2.0.0", "--dry-run"], &[], None).await;
+    assert_eq!(anonymous.code, 0, "{}", anonymous.stderr);
+    assert!(anonymous.json()["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("No pude comprobar")));
+}
+
+#[tokio::test]
+async fn create_version_wait_follows_the_image_until_it_is_in_the_registry() {
+    let env = with_tag_service(Env::new().await).await;
+    let _bare = pushed_repo(&env, Some(WORKFLOW_WITH_TAGS));
+    let versions = format!("/organizations/{ORG}/apps/app1/deploy/versions");
+    Mock::given(method("GET"))
+        .and(path(&versions))
+        .and(query_param("q", "release-2.0"))
+        .respond_with(ok(json!({"items": [], "total": 0})))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&versions))
+        .and(query_param("q", "release-2.0"))
+        .respond_with(ok(json!({"items": [version_item("release-2.0.1"), version_item("release-2.0")], "total": 2})))
+        .with_priority(2)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["create-version", "release/2.0", "--wait"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["image"]["version"], "release-2.0");
+    // The image never arrives: exit 8, the tag stays pushed.
+    Mock::given(method("GET"))
+        .and(path(&versions))
+        .and(query_param("q", "v3.0.0"))
+        .respond_with(ok(json!({"items": [], "total": 0})))
+        .mount(&env.server)
+        .await;
+    let late = env.run(&["create-version", "v3.0.0", "--wait", "--timeout", "1s"]).await;
+    assert_eq!(late.code, 8, "{}", late.stderr);
+    assert_eq!(late.error()["kind"], "timeout");
+}

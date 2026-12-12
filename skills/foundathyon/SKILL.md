@@ -2,7 +2,7 @@
 name: foundathyon
 description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica cómo se organiza (organización, proyecto, environments como production o dev) y qué es cada producto (Deploy, dominios propios, bases de datos con backups, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
   owner: fundathyon
 ---
 
@@ -42,6 +42,7 @@ hacer nunca): skill `fdt-basics`. Léela antes de ejecutar cualquier `fdt`.
 | La persona pide | Skill |
 |---|---|
 | Desplegar un repo, "súbelo", el primer deploy, redeploy, rollback | `fdt-deploy` |
+| Versiones: "saca la v1.4.0", "despliega la 1.4.0 en producción", un servicio que solo recibe releases | `fdt-deploy` ("Versiones") |
 | Algo falló, un servicio caído, un 5xx, exit 7 u 8 | `fdt-troubleshoot` |
 | Una base de datos (Postgres o MongoDB), `DATABASE_URL`/`MONGO_URL`, migraciones | `fdt-databases` |
 | Backups de una base, restaurar datos, recuperar una base borrada | `fdt-databases` |

@@ -5,7 +5,7 @@ use super::service_path;
 use crate::api::{Api, enc};
 use crate::cli::Wait;
 use crate::context::{Ctx, dry_run, dry_run_with};
-use crate::failure::{Failure, Kind, fail};
+use crate::failure::{Failure, Kind, fail, fail_hint};
 use crate::output::{fields, s, when};
 use crate::{resolve, ui};
 use anyhow::Result;
@@ -166,9 +166,69 @@ fn predict(service: &Value, rebuild: bool) -> Value {
     }
 }
 
+/// The flags of `fdt deploy`.
+pub struct DeployArgs {
+    pub first: Option<String>,
+    pub second: Option<String>,
+    pub service: Option<String>,
+    pub app: Option<String>,
+    pub project: Option<String>,
+    pub rebuild: bool,
+    pub wait: Wait,
+    pub dry_run: bool,
+}
+
+/// `fdt deploy`: the branch head of a service (as always) or, with a
+/// version, that version (see [`super::deploy_version`]).
+pub async fn command(ctx: &Ctx, a: DeployArgs) -> Result<()> {
+    use super::deploy_version::{self as dv, Positional};
+    let (flag, positional) = dv::sort_out(a.first, a.second, a.service)?;
+    let (service, version) = match positional {
+        Positional::None => (flag, None),
+        Positional::Service(sv) => (Some(sv), None),
+        Positional::Version(v) => (flag, Some(v)),
+        Positional::Both(sv, v) => (Some(sv), Some(v)),
+        Positional::Either(one) => {
+            let (api, org) = super::org_api(ctx).await?;
+            if dv::is_service(&crate::resolve::services(&api, &org.id).await?, &one) { (Some(one), None) } else { (None, Some(one)) }
+        }
+    };
+    match version {
+        Some(version) => {
+            if a.rebuild {
+                return Err(fail(Kind::Usage, "--rebuild no va con una versión: la imagen de una versión ya está construida."));
+            }
+            dv::run(ctx, dv::Args { version, service, app: a.app, project: a.project, wait: a.wait, dry_run: a.dry_run }).await
+        }
+        None if a.app.is_some() || a.project.is_some() => Err(fail_hint(
+            Kind::Usage,
+            "--app y --project solo van con una versión (fdt deploy <versión>): sin ella, fdt deploy despliega la rama de un servicio (-s).",
+            "fdt deploy <versión> --app <app> -p <proyecto> --environment <env>",
+        )),
+        None => deploy(ctx, service, a.rebuild, a.wait, a.dry_run).await,
+    }
+}
+
+/// A service with `trigger: tag` only deploys versions: Core answers
+/// `POST …/deploy` with 409 `deploy.trigger_is_tag`. Said before sending.
+fn refuse_tag_service(service: &Value) -> Result<()> {
+    if service["trigger"] != "tag" {
+        return Ok(());
+    }
+    let slug = s(service, "slug");
+    let mut f = Failure::new(
+        Kind::Error,
+        format!("«{slug}» tiene trigger tag: no despliega la rama, solo versiones. Despliega una con fdt deploy -s {slug} <versión>."),
+    )
+    .hint(format!("fdt versions -s {slug} (las que hay) · fdt create-version <versión> (una nueva) · fdt deploy -s {slug} <versión>"));
+    f.scope = Some("deploy.trigger_is_tag".into());
+    Err(f.into())
+}
+
 pub async fn deploy(ctx: &Ctx, query: Option<String>, rebuild: bool, wait: Wait, dry: bool) -> Result<()> {
     let (api, org) = super::org_api(ctx).await?;
     let service = ctx.service(&api, &org, query.as_deref()).await?;
+    refuse_tag_service(&service)?;
     let slug = s(&service, "slug");
     let base = service_path(&org.id, &resolve::id(&service));
     let body = rebuild.then(|| json!({"rebuild": true}));
@@ -541,13 +601,14 @@ pub async fn deploys(
                     s(d, "id").chars().take(8).collect(),
                     ui::status(&s(d, "status")),
                     s(d, "source"),
+                    s(d, "version"),
                     s(d, "image_tag"),
                     s(d, "commit_sha").chars().take(7).collect(),
                     when(d, "created_at"),
                     s(d, "error_code"),
                 ])
                 .collect();
-            ui::table(&["id", "estado", "origen", "tag", "commit", "creado", "error"], &rows)
+            ui::table(&["id", "estado", "origen", "versión", "tag", "commit", "creado", "error"], &rows)
         });
     };
     let d = resolve::pick(&items, &wanted, &[], "deployment", &format!("fdt deploys {}", s(&service, "slug")))?;
@@ -568,6 +629,7 @@ pub async fn deploys(
             ("deployment", s(dep, "id")),
             ("estado", format!("{} {}", ui::status(&s(dep, "status")), s(dep, "phase"))),
             ("origen", s(dep, "source")),
+            ("versión", s(dep, "version")),
             ("imagen", format!("{} {}", s(dep, "image_tag"), s(dep, "image_digest"))),
             ("commit", s(dep, "commit_sha")),
             ("error", format!("{} {}", s(dep, "error_code"), s(dep, "error_message"))),

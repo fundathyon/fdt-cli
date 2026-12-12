@@ -1,9 +1,9 @@
 ---
 name: fdt-deploy
-description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo, o pida otro servicio de la misma app en otro environment (dev, staging) o con otra rama. Para redeploys de un servicio ya vivo basta fdt-basics.
+description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo, o pida otro servicio de la misma app en otro environment (dev, staging) o con otra rama, o publicar y desplegar versiones (tags de git: "saca la v1.4.0", "despliega la 1.4.0 en producción", `fdt create-version`, `fdt deploy <versión>`). Para redeploys de un servicio ya vivo basta fdt-basics.
 argument-hint: "[dockerize]"
 metadata:
-  version: "0.9.0"
+  version: "0.10.0"
   owner: fundathyon
 ---
 
@@ -358,6 +358,61 @@ variables ni sus deploys): `fdt service move <servicio> --to <env>` (admin;
 `--dry-run` primero). Desde un repo enlazado a un servicio, `fdt deploy
 --environment dev` despliega el de la misma app en `dev`. No hay promover
 entre environments: cada servicio se despliega por su rama o con `fdt deploy`.
+
+## Versiones (servicios con trigger tag)
+
+Cada servicio tiene `trigger`: `branch` (por defecto: cada push a su rama lo
+despliega, con `auto_deploy`) o `tag` (no se despliega solo: ni con pushes ni
+al crear un tag). Con un servicio `tag` vivo, el workflow de la app construye
+la imagen de **cada tag** que se crea en el repo y la guarda como versión; la
+versión solo llega a un servicio con `fdt deploy <versión>`. Es el flujo para
+producción con releases: `main` despliega a `staging` (branch) y producción
+(`tag`) solo recibe versiones.
+
+```sh
+# 1. Un servicio que solo despliega versiones (nuevo o uno que ya existe; pide permiso)
+fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag --dry-run --json
+fdt service update tienda-web-prod --trigger tag --json     # data.workflow: Core reescribe el workflow → git pull
+# 2. Crear la versión: tag anotado sobre HEAD subido a origin; construye la imagen, NO despliega
+fdt create-version v1.4.0 --dry-run --json                  # comprueba todo sin crear nada (warnings[])
+fdt create-version v1.4.0 --wait --timeout 20m --json       # --wait: hasta que la imagen está (exit 8 si no)
+# 3. Ver las versiones y dónde corre cada una
+fdt versions --json                                         # items[] {version, digest, commit_sha, pushed_at, in_use_by[]}
+# 4. Desplegarla en UN servicio (token deploy)
+fdt deploy v1.4.0 -p tienda --environment production --dry-run --json
+fdt deploy v1.4.0 -p tienda --environment production --wait --json
+```
+
+- `fdt create-version` usa el git del sistema y las credenciales de git de la
+  persona (crear un tag en su repo es una escritura: pide permiso antes, y
+  haz `--dry-run` primero). Falla sin tocar nada si hay cambios sin
+  commitear (`fdt.dirty_worktree`; `--allow-dirty` solo si la persona lo
+  decide), si el commit no está en ninguna rama del remoto
+  (`fdt.commit_not_pushed`: `git push` antes) o si la versión ya existe
+  (`fdt.version_exists`; `--if-not-exists` la da por buena si es el mismo
+  commit y nunca mueve un tag). `--ref <commit|rama>` etiqueta otro commit;
+  `--remote` otro remoto.
+- Avisa (en `warnings[]`) cuando no se va a construir nada: el workflow del
+  commit no escucha tags (tras pasar un servicio a `tag`, haz `git pull`:
+  GitHub construye el tag con el workflow del commit etiquetado) o la app no
+  tiene ningún servicio `tag`. Con `--wait` esos avisos son un error
+  (`fdt.version_not_buildable`) y no crea el tag.
+- En el registry la versión se llama como el tag saneado
+  (`release/1.2` → `release-1.2`, `data.image_version`); `fdt deploy` acepta
+  las dos formas.
+- `fdt deploy <versión>` elige el servicio así: `-s <servicio>` (o
+  `fdt deploy <servicio> <versión>`); si no, el de `.fdt.toml`; si no (o con
+  `--app`/`-p`), la app del repo (`git remote origin`, o `--app`), el proyecto
+  (`-p`, el de `.fdt.toml` o el único de la app) y el environment
+  (`--environment`, `FDT_ENVIRONMENT` o el de `.fdt.toml`; **nunca** el de por
+  defecto sin decirlo). Sin terminal falla con exit 2 nombrando el flag que
+  falta (`error.details.candidates` trae las opciones); con varios servicios
+  de la app en ese environment, exit 2 con los candidatos: pregunta a la
+  persona y usa `-s`.
+- Un servicio `branch` también acepta una versión (fdt avisa: el próximo push
+  a su rama la reemplaza). `fdt deploy <svc>` sin versión en un servicio `tag`
+  sale con 1 `deploy.trigger_is_tag`. `fdt service show` trae `trigger` y
+  `current_version`; `fdt deploys` la `version` de cada deployment.
 
 ## Si ya existe
 

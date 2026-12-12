@@ -2,7 +2,7 @@
 name: fdt-basics
 description: Reglas base para operar la infraestructura de una organización en Foundathyon con el CLI `fdt` (proyectos y sus environments, servicios, deploys, logs, variables, bases de datos). Actívala siempre que la persona pida desplegar, ver el estado o los logs de un servicio, cambiar variables de entorno, crear o conectar una base de datos, ver o cambiar los environments de un proyecto (production, dev, staging), o cualquier cosa de Foundathyon, aunque no diga "fdt". Cubre comprobar sesión y contexto, --json, códigos de salida, niveles de token y qué nunca hacer sin permiso explícito.
 metadata:
-  version: "0.9.0"
+  version: "0.10.0"
   owner: fundathyon
 ---
 
@@ -82,8 +82,8 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
 
 `fdt whoami --json` → `token.level`:
 
-- `read`: solo lee lo que no es secreto (status, logs, `env list`, `deploys`, `db list|show`, `db credentials` sin `--reveal`, `db backups list`, `domains list|show`).
-- `deploy`: además `deploy`, `redeploy`, `env set|unset|import`, `service update` y las credenciales de bases (`db credentials --reveal`, `db url --reveal`, `env set --from-db`). No crea ni borra recursos (tampoco environments: ni los crea, renombra o borra, ni mueve recursos entre ellos), ni hace `rollback`, `service restart|pause|resume` o `service install-workflow` (esos piden `admin`).
+- `read`: solo lee lo que no es secreto (status, logs, `env list`, `deploys`, `versions`, `db list|show`, `db credentials` sin `--reveal`, `db backups list`, `domains list|show`).
+- `deploy`: además `deploy` (también `deploy <versión>`), `redeploy`, `env set|unset|import`, `service update` y las credenciales de bases (`db credentials --reveal`, `db url --reveal`, `env set --from-db`). No crea ni borra recursos (tampoco environments: ni los crea, renombra o borra, ni mueve recursos entre ellos), ni hace `rollback`, `service restart|pause|resume` o `service install-workflow` (esos piden `admin`).
 - `admin`: todo lo que puede su dueño en esa org (también `domains add|routes set|verify|remove`, `db backups create|restore|delete|policy`, `db undelete`), y las lecturas con secretos de la org (invitaciones, tokens del registry, secretos de CI, credenciales de apps de Accounts o Cronify).
 - Si `error.message` dice "needs a token of level X", `error.hint` ya trae el `--level X` que hace falta.
 - `token.kind` = `session` (login de una persona) vale en todas sus orgs; `scoped` solo en la suya y quizá solo en ciertos proyectos (`project_ids`; un token de proyecto vale en todos los environments de ese proyecto: no se limita a uno). Un token limitado a proyectos ve los listados filtrados (stderr lo avisa) y no puede crear proyectos ni bases, ni ver miembros, dominios o la papelera (exit 4, `cli.token_scope`); sí el servicio de una app de su proyecto. Un `show` que no encuentra algo avisa de que puede existir fuera de su alcance.
@@ -192,15 +192,19 @@ fdt environment delete production -p <proyecto> --confirm production --new-defau
    (fdt avisa por stderr): no lo hagas.
 3. **Efectos en producción**: `env set|unset|import` redespliega el servicio si
    ya tiene imagen y no está pausado (la salida y el `--dry-run` lo dicen en
-   `redeploys`); `deploy`, `rollback` y `service restart|resume` cambian lo que
-   corre; `service pause` lo deja sin contenedores (exige `--confirm`);
+   `redeploys`); `deploy` (también `deploy <versión>`), `rollback` y
+   `service restart|resume` cambian lo que corre; `create-version` crea y sube
+   un tag al repo de la persona (no despliega, pero es una escritura en git);
+   `service update --trigger` reescribe el workflow del repo; `service pause` lo deja sin contenedores (exige `--confirm`);
    `service update` cambia puerto/memoria. Di qué vas a cambiar y en qué servicio antes de hacerlo
    cuando la persona no lo pidió tal cual.
 4. **Cuota**: `service create`, `db create` y `domains add` consumen plan. Comprueba
    `fdt org usage --json` antes de crear varios.
 5. **Lo que no existe**: `logs -f` (en vivo), descargar un backup o
    restaurarlo en otra base, activar el acceso público de una base, desplegar un commit concreto
-   (`deploy` usa la cabeza de la rama; para volver a una imagen anterior está
+   (`deploy` usa la cabeza de la rama; lo que sí hay son versiones: un tag de
+   git ya construido con `fdt create-version` y `fdt deploy <versión>`, ver
+   `fdt-deploy`; para volver a una imagen anterior está
    `fdt rollback --tag|--digest|--to`), promover o comparar environments
    (no existe ni en la API) y tokens limitados a un environment. No los simules
    con `fdt api` a ciegas; dile a la persona que hoy no se puede.
@@ -211,6 +215,8 @@ fdt environment delete production -p <proyecto> --confirm production --new-defau
 fdt logs tienda-web --since 10m --json            # data.lines[] {at, stream, text}; también --until o fechas RFC 3339
 fdt env list -s tienda-web --json          # secretos enmascarados
 fdt env set LOG_LEVEL=debug -s tienda-web --dry-run --json
-fdt deploys tienda-web --json                     # historial; status, error_code
+fdt deploys tienda-web --json                     # historial; status, error_code, version
+fdt versions --json                               # versiones de la app del repo e in_use_by
+fdt deploy v1.4.0 --environment production --dry-run --json   # qué servicio recibiría la versión
 fdt org usage --json                       # consumo frente al plan
 ```

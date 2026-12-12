@@ -26,7 +26,7 @@ use std::path::PathBuf;
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
 \x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
 \x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
-\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · link · unlink · connect · trash · undelete\n\
+\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · rename · link · connect · trash · undelete\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20backups list · create [--wait] · restore --confirm [--wait] · delete --confirm · policy\n\
 \x20\x20otros      api <MÉTODO> <ruta> · completions <shell> · skills [list|add|remove|update] · update [--check]\n\
 \x20\x20Las mutaciones aceptan --dry-run. Nada imprime una contraseña o un token sin --reveal. Detalle: fdt <comando> --help.\n\n\
@@ -748,7 +748,7 @@ pub enum DbCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Pone una base en un proyecto.
+    /// Pone en un proyecto una base que no tiene ninguno. Una base pertenece a un solo proyecto: si ya es de otro, falla.
     Link {
         db: String,
         #[arg(long, short = 'p')]
@@ -756,11 +756,21 @@ pub enum DbCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Quita una base de un proyecto (la base sigue existiendo).
+    /// Obsoleto: una base pertenece a su proyecto y Core ya no deja quitársela (409 deploy.database_unlink_forbidden).
+    /// Solo queda para bases de antes que siguen en varios proyectos.
+    #[command(hide = true)]
     Unlink {
         db: String,
         #[arg(long, short = 'p')]
         project: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Cambia el nombre de una base (solo el nombre que ves; host, usuario y credenciales no cambian).
+    Rename {
+        db: String,
+        /// Nombre nuevo (3-32, a-z0-9-).
+        new_name: String,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1103,6 +1113,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             DbCommand::Link { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, true).await,
             DbCommand::Unlink { db: d, project: p, dry_run } => db::link(&ctx, d, p, dry_run, false).await,
+            DbCommand::Rename { db: d, new_name, dry_run } => db::rename(&ctx, d, new_name, dry_run).await,
             DbCommand::Connect { db: d } => db::connect(&ctx, d).await,
             DbCommand::Trash => backups::trash(&ctx).await,
             DbCommand::Undelete { db: d, name, wait, timeout, dry_run } => backups::undelete(&ctx, d, name, wait, timeout, dry_run).await,

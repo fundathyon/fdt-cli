@@ -195,6 +195,13 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
         "deploy.image_name_taken" => "otro servicio de la organización ya usa la imagen de ese repo: fdt service list",
         "deploy.database_name_taken" => "elige otro nombre o usa --if-not-exists",
         "deploy.database_not_ready" => "fdt db show <base> (espera a que esté ready)",
+        "deploy.database_name_invalid" => "3-32 caracteres: letras minúsculas, números y guiones (a-z0-9-)",
+        "deploy.database_unlink_forbidden" => {
+            "una base pertenece a su proyecto: muévela de environment o bórrala con `fdt db delete`"
+        }
+        "deploy.database_in_another_project" => {
+            "una base pertenece a un solo proyecto y no se comparte: crea otra con `fdt db create` en este proyecto"
+        }
         "deploy.app_not_found" => "fdt api GET /organizations/{org}/apps (revisa la app o el repo)",
         "deploy.domain_taken" => {
             "ese dominio ya está en Foundathyon, en esta u otra organización: si es tuyo en otra organización, quítalo allí primero (fdt domains list)"
@@ -362,6 +369,9 @@ mod tests {
         assert!(hint.contains("--level deploy"), "{hint}");
         let generic = err(403, "cli.token_level").hint.unwrap();
         assert!(generic.contains("--level admin") && generic.contains("credenciales de bases"), "{generic}");
+        assert!(err(409, "deploy.database_unlink_forbidden").hint.unwrap().contains("fdt db delete"));
+        assert!(err(409, "deploy.database_in_another_project").hint.unwrap().contains("fdt db create"));
+        assert!(err(400, "deploy.database_name_invalid").hint.unwrap().contains("a-z0-9-"));
         assert!(err(422, "cli.invalid_project").hint.unwrap().contains("fdt project list"));
     }
 

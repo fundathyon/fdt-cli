@@ -2450,3 +2450,90 @@ async fn db_create_with_backups_and_undelete_from_the_trash() {
     assert_eq!(back.code, 0, "{}", back.stderr);
     assert_eq!(back.json()["status"], "restoring");
 }
+
+// ---------------------------------------------------------------- db ownership
+
+async fn with_project_and_db(env: &Env) {
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects")))
+        .respond_with(ok(json!([{"id": PROJECT, "name": "Tienda"}])))
+        .mount(&env.server)
+        .await;
+    with_db(env, "ready").await;
+}
+
+#[tokio::test]
+async fn db_unlink_is_hidden_but_still_works_and_explains_the_new_rule() {
+    let env = Env::new().await.with_org().await;
+    with_project_and_db(&env).await;
+    let help = env.run(&["db", "--help"]).await;
+    assert!(!help.stdout.contains("unlink"), "{}", help.stdout);
+    let top = env.run(&["--help"]).await;
+    assert!(!top.stdout.contains("unlink · connect"), "{}", top.stdout);
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("/organizations/{ORG}/projects/{PROJECT}/databases/{DB}")))
+        .respond_with(err(409, "deploy.database_unlink_forbidden"))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let dry = env.run(&["db", "unlink", "tienda-pg", "-p", "tienda", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(dry.json()["method"], "DELETE");
+    let run = env.run(&["db", "unlink", "tienda-pg", "-p", "tienda"]).await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert_eq!(run.error()["scope"], "deploy.database_unlink_forbidden");
+    assert!(run.error()["hint"].as_str().unwrap().contains("fdt db delete"));
+}
+
+#[tokio::test]
+async fn db_link_to_a_second_project_explains_that_a_database_has_one_project() {
+    let env = Env::new().await.with_org().await;
+    with_project_and_db(&env).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/projects/{PROJECT}/databases")))
+        .respond_with(err(409, "deploy.database_in_another_project"))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["db", "link", "tienda-pg", "-p", "tienda"]).await;
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.error()["hint"].as_str().unwrap().contains("un solo proyecto"));
+}
+
+#[tokio::test]
+async fn db_rename_patches_only_the_name() {
+    let env = Env::new().await.with_org().await;
+    with_db(&env, "ready").await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases/{DB}")))
+        .and(wiremock::matchers::body_json(json!({"name": "tienda-main"})))
+        .respond_with(ok(json!({"id": DB, "name": "tienda-main"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let dry = env.run(&["db", "rename", "tienda-pg", " tienda-main ", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(dry.json()["method"], "PATCH");
+    assert_eq!(dry.json()["body"]["name"], "tienda-main");
+    let run = env.run(&["db", "rename", "tienda-pg", "tienda-main"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["name"], "tienda-main");
+    let empty = env.run(&["db", "rename", "tienda-pg", " "]).await;
+    assert_eq!(empty.code, 2);
+}
+
+#[tokio::test]
+async fn db_rename_surfaces_the_core_errors() {
+    for (status, scope) in [(400, "deploy.database_name_invalid"), (409, "deploy.database_name_taken"), (409, "deploy.database_not_ready")] {
+        let env = Env::new().await.with_org().await;
+        with_db(&env, "ready").await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/organizations/{ORG}/deploy/databases/{DB}")))
+            .respond_with(err(status, scope))
+            .mount(&env.server)
+            .await;
+        let run = env.run(&["db", "rename", "tienda-pg", "otro"]).await;
+        assert_eq!(run.error()["scope"], scope, "{}", run.stderr);
+        assert!(run.error()["hint"].is_string(), "{scope} has a hint");
+    }
+}

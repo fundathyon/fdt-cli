@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod context;
 pub mod envfile;
+pub mod environments;
 pub mod failure;
 pub mod output;
 pub mod resolve;

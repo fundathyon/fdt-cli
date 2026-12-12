@@ -123,6 +123,11 @@ pub struct Link {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
+    /// Environment of `project` (id) the repo works in by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
 }
 
 /// The nearest `.fdt.toml` from `start` upwards.
@@ -189,7 +194,13 @@ mod tests {
         let nested = dir.path().join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
         assert!(find_link(&nested).unwrap().is_none());
-        let link = Link { org: Some("o1".into()), project: Some("p1".into()), ..Link::default() };
+        let link = Link {
+            org: Some("o1".into()),
+            project: Some("p1".into()),
+            environment: Some("e1".into()),
+            environment_name: Some("dev".into()),
+            ..Link::default()
+        };
         write_link(&dir.path().join(LINK_FILE), &link).unwrap();
         let (path, found) = find_link(&nested).unwrap().unwrap();
         assert_eq!(found, link);

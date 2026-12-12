@@ -2561,3 +2561,475 @@ async fn database_name_taken_hints_differ_for_rename_and_create() {
     assert_eq!(create.error()["scope"], "deploy.database_name_taken", "{}", create.stderr);
     assert!(create.error()["hint"].as_str().unwrap().contains("--if-not-exists"));
 }
+
+// ---------------------------------------------------------------- environments
+
+const E_PROD: &str = "55555555-5555-5555-5555-555555555555";
+const E_DEV: &str = "66666666-6666-6666-6666-666666666666";
+const SVC_DEV: &str = "77777777-7777-7777-7777-777777777777";
+const DB_DEV: &str = "88888888-8888-8888-8888-888888888888";
+
+fn environments_body(enabled: bool) -> Value {
+    json!({"enabled": enabled, "environments": [
+        {"id": E_PROD, "project_id": PROJECT, "name": "production", "slug": "production", "is_default": true,
+         "resources": {"deploy_service_ids": [SVC], "database_ids": [DB], "service_ids": []}},
+        {"id": E_DEV, "project_id": PROJECT, "name": "dev", "slug": "dev", "is_default": false,
+         "resources": {"deploy_service_ids": [SVC_DEV], "database_ids": [DB_DEV], "service_ids": []}},
+    ]})
+}
+
+/// One project «Tienda» with production (api, pg) and dev (api-dev, pg-dev),
+/// both services of the app «acme/api».
+async fn with_environments(env: Env, enabled: bool) -> Env {
+    let env = env.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects")))
+        .respond_with(ok(json!([{"id": PROJECT, "name": "Tienda"}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/projects/{PROJECT}/environments")))
+        .respond_with(ok(environments_body(enabled)))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ok(json!([
+            {"id": SVC, "slug": "api", "name": "API", "status": "live", "app_id": "app1", "environment_id": E_PROD, "url": "https://api-acme.x"},
+            {"id": SVC_DEV, "slug": "api-dev", "name": "API dev", "status": "live", "app_id": "app1", "environment_id": E_DEV, "url": "https://api-dev-acme.x"},
+        ])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .respond_with(ok(json!({"databases": [
+            {"id": DB, "name": "pg", "engine": "postgres", "status": "ready", "project_ids": [PROJECT]},
+            {"id": DB_DEV, "name": "pg-dev", "engine": "postgres", "status": "ready", "project_ids": [PROJECT]},
+        ], "used": 2, "limit": 5, "engines": ["postgres"]})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps")))
+        .respond_with(ok(json!([{"id": "app1", "name": "api", "repository": {"full_name": "acme/api"}, "project_ids": [PROJECT]}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/subdomain")))
+        .respond_with(ok(json!({"suffix": "acme", "domain": "foundathyon.dev"})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}")))
+        .respond_with(ok(json!({"id": ORG, "name": "Acme"})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects/{PROJECT}/apps")))
+        .respond_with(ok(json!([{"id": "app1"}])))
+        .mount(&env.server)
+        .await;
+    env
+}
+
+fn write_link(env: &Env, environment: Option<&str>) {
+    let mut raw = format!("org = \"{ORG}\"\norg_name = \"Acme\"\nproject = \"{PROJECT}\"\nproject_name = \"Tienda\"\nservice = \"{SVC}\"\nservice_name = \"api\"\n");
+    if let Some(e) = environment {
+        raw.push_str(&format!("environment = \"{e}\"\nenvironment_name = \"x\"\n"));
+    }
+    std::fs::write(env.cwd.path().join(".fdt.toml"), raw).unwrap();
+}
+
+fn slugs(run: &Run) -> Vec<String> {
+    run.json().as_array().unwrap().iter().map(|v| v["slug"].as_str().unwrap().to_owned()).collect()
+}
+
+async fn requests_to(env: &Env, verb: &str) -> Vec<wiremock::Request> {
+    env.server.received_requests().await.unwrap().into_iter().filter(|r| r.method.as_str() == verb).collect()
+}
+
+#[tokio::test]
+async fn environment_list_shows_counts_and_says_when_they_are_off() {
+    let env = with_environments(Env::new().await, true).await;
+    let run = env.run(&["environment", "list", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!(out["enabled"], true);
+    assert_eq!(out["project"]["name"], "Tienda");
+    assert_eq!(out["environments"][1]["slug"], "dev");
+
+    let off = with_environments(Env::new().await, false).await;
+    let run = off.run(&["environment", "list", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["enabled"], false);
+    assert!(run.stderr.contains("no tiene environments activados"), "{}", run.stderr);
+
+    // No project and nobody to ask: the flag that is missing.
+    let missing = env.run(&["environment", "list", "--no-input"]).await;
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    assert!(missing.error()["message"].as_str().unwrap().contains("--project"));
+}
+
+#[tokio::test]
+async fn environment_writes_fail_clearly_when_the_org_has_none() {
+    let env = with_environments(Env::new().await, false).await;
+    for args in [
+        &["environment", "create", "staging", "-p", "tienda"][..],
+        &["environment", "rename", "dev", "qa", "-p", "tienda"],
+        &["environment", "set-default", "dev", "-p", "tienda"],
+        &["environment", "delete", "dev", "-p", "tienda", "--confirm", "dev"],
+        &["service", "move", "api", "--to", "dev"],
+        &["db", "create", "nueva", "-p", "tienda", "--environment", "dev"],
+        &["service", "create", "--repo", "acme/api", "--name", "api-qa", "--environment", "dev"],
+    ] {
+        let run = env.run(args).await;
+        assert_eq!(run.code, 4, "{args:?}: {}", run.stderr);
+        let e = run.error();
+        assert_eq!(e["scope"], "projects.environments.disabled", "{args:?}");
+        assert!(e["message"].as_str().unwrap().contains("no tiene environments activados"), "{e}");
+    }
+    for verb in ["POST", "PATCH", "PUT", "DELETE"] {
+        assert!(requests_to(&env, verb).await.is_empty(), "nothing was written ({verb})");
+    }
+}
+
+#[tokio::test]
+async fn environment_create_rename_set_default_and_delete() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/projects/{PROJECT}/environments")))
+        .and(body_json(json!({"name": "staging"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "data":
+            {"id": "e-stg", "name": "staging", "slug": "staging", "is_default": false}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["environment", "create", "staging", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["created"], true);
+    // --if-not-exists returns the one that is there; without it, a clear conflict.
+    let again = env.run(&["environment", "create", "Dev", "-p", "tienda", "--if-not-exists"]).await;
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!((again.json()["id"].as_str(), again.json()["created"].as_bool()), (Some(E_DEV), Some(false)));
+    let taken = env.run(&["environment", "create", "dev", "-p", "tienda"]).await;
+    assert_eq!(taken.code, 1);
+    assert_eq!(taken.error()["scope"], "projects.environments.name_taken");
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("/projects/{PROJECT}/environments/{E_DEV}")))
+        .and(body_json(json!({"name": "qa"})))
+        .respond_with(ok(json!({"id": E_DEV, "name": "qa", "slug": "qa"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["environment", "rename", "dev", "qa", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    Mock::given(method("PATCH"))
+        .and(path(format!("/projects/{PROJECT}/environments/{E_DEV}")))
+        .and(body_json(json!({"is_default": true})))
+        .respond_with(ok(json!({"id": E_DEV, "name": "dev", "is_default": true})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["environment", "set-default", "dev", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    // Already the default: nothing to send.
+    let run = env.run(&["environment", "set-default", "production", "-p", "tienda"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+
+    // Delete: not empty → said before asking; needs the exact name; picks the successor.
+    let busy = env.run(&["environment", "delete", "dev", "-p", "tienda", "--confirm", "dev"]).await;
+    assert_eq!(busy.code, 1, "{}", busy.stderr);
+    assert_eq!(busy.error()["scope"], "projects.environments.not_empty");
+    assert!(busy.error()["hint"].as_str().unwrap().contains("fdt service move"));
+    assert!(requests_to(&env, "DELETE").await.is_empty());
+}
+
+#[tokio::test]
+async fn environment_delete_confirms_and_sends_the_new_default() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects")))
+        .respond_with(ok(json!([{"id": PROJECT, "name": "Tienda"}])))
+        .mount(&env.server)
+        .await;
+    let empty = json!({"deploy_service_ids": [], "database_ids": [], "service_ids": []});
+    Mock::given(method("GET"))
+        .and(path(format!("/projects/{PROJECT}/environments")))
+        .respond_with(ok(json!({"enabled": true, "environments": [
+            {"id": E_PROD, "name": "production", "slug": "production", "is_default": true, "resources": empty},
+            {"id": E_DEV, "name": "dev", "slug": "dev", "is_default": false, "resources": empty},
+            {"id": "e-qa", "name": "qa", "slug": "qa", "is_default": false, "resources": empty},
+        ]})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/projects/{PROJECT}/environments/{E_PROD}")))
+        .and(query_param("new_default_id", "e-qa"))
+        .respond_with(ok(json!({"deleted_id": E_PROD, "default_environment": {"id": "e-qa", "name": "qa"}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let no_confirm = env.run(&["environment", "delete", "production", "-p", "tienda", "--new-default", "qa"]).await;
+    assert_eq!(no_confirm.code, 2, "{}", no_confirm.stderr);
+    assert_eq!(no_confirm.error()["kind"], "confirmation_required");
+    let wrong = env.run(&["environment", "delete", "dev", "-p", "tienda", "--confirm", "dev", "--new-default", "qa"]).await;
+    assert_eq!(wrong.code, 2, "--new-default only with the default: {}", wrong.stderr);
+    let dry = env.run(&["environment", "delete", "production", "-p", "tienda", "--confirm", "production", "--new-default", "qa", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert!(dry.json()["path"].as_str().unwrap().ends_with("?new_default_id=e-qa"));
+    assert!(requests_to(&env, "DELETE").await.is_empty(), "a dry run sends nothing");
+    let run = env.run(&["environment", "delete", "production", "-p", "tienda", "--confirm", "production", "--new-default", "qa"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["default_environment"]["name"], "qa");
+}
+
+#[tokio::test]
+async fn lists_keep_to_the_environment_by_priority() {
+    let env = with_environments(Env::new().await, true).await;
+    // Nothing chosen: every environment.
+    assert_eq!(slugs(&env.run(&["service", "list"]).await), ["api", "api-dev"]);
+    // The flag, across the org's projects.
+    let run = env.run(&["service", "list", "--environment", "dev"]).await;
+    assert_eq!(slugs(&run), ["api-dev"]);
+    assert!(run.stderr.contains("Solo el environment «dev» (--environment)"), "{}", run.stderr);
+    // .fdt.toml < FDT_ENVIRONMENT < --environment.
+    write_link(&env, Some(E_PROD));
+    assert_eq!(slugs(&env.run(&["service", "list"]).await), ["api"]);
+    let var = env.run_with(&["service", "list"], &[("FDT_TOKEN", TOKEN), ("FDT_ENVIRONMENT", "dev")], None).await;
+    assert_eq!(slugs(&var), ["api-dev"]);
+    assert!(var.stderr.contains("(FDT_ENVIRONMENT)"), "{}", var.stderr);
+    let flag = env.run_with(&["service", "list", "--environment", "production"], &[("FDT_TOKEN", TOKEN), ("FDT_ENVIRONMENT", "dev")], None).await;
+    assert_eq!(slugs(&flag), ["api"]);
+
+    // Databases too: in the linked project…
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/projects/{PROJECT}/databases")))
+        .respond_with(ok(json!([{"id": DB, "name": "pg"}, {"id": DB_DEV, "name": "pg-dev"}])))
+        .mount(&env.server)
+        .await;
+    let in_project = env.run(&["db", "list"]).await;
+    assert_eq!(in_project.code, 0, "{}", in_project.stderr);
+    assert_eq!(in_project.json(), json!([{"id": DB, "name": "pg"}]), "the linked production");
+    // …and in the org, where used/limit stay the org's.
+    std::fs::remove_file(env.cwd.path().join(".fdt.toml")).unwrap();
+    let dbs = env.run(&["db", "list", "--environment", "dev"]).await;
+    assert_eq!(dbs.code, 0, "{}", dbs.stderr);
+    let out = dbs.json();
+    assert_eq!(out["databases"].as_array().unwrap().len(), 1);
+    assert_eq!(out["databases"][0]["name"], "pg-dev");
+    assert_eq!(out["used"], 2);
+
+    // An environment that does not exist.
+    let none = env.run(&["service", "list", "--environment", "staging"]).await;
+    assert_eq!(none.code, 5, "{}", none.stderr);
+    assert_eq!(none.error()["scope"], "projects.environments.not_found");
+}
+
+#[tokio::test]
+async fn context_shows_the_environment_and_where_it_comes_from() {
+    let env = with_environments(Env::new().await, true).await;
+    let c = env.run(&["context"]).await.json();
+    assert_eq!((c["environment"].clone(), c["environment_source"].clone()), (Value::Null, json!("ninguno")));
+    write_link(&env, None);
+    assert_eq!(env.run(&["context"]).await.json()["environment_source"], "el de por defecto del proyecto");
+    write_link(&env, Some(E_DEV));
+    let c = env.run(&["context"]).await.json();
+    assert_eq!((c["environment"].as_str(), c["environment_source"].as_str()), (Some("x"), Some(".fdt.toml")));
+    let c = env.run_with(&["context"], &[("FDT_TOKEN", TOKEN), ("FDT_ENVIRONMENT", "qa")], None).await.json();
+    assert_eq!((c["environment"].as_str(), c["environment_source"].as_str()), (Some("qa"), Some("FDT_ENVIRONMENT")));
+    let c = env.run_with(&["context", "--environment", "prod"], &[("FDT_TOKEN", TOKEN), ("FDT_ENVIRONMENT", "qa")], None).await.json();
+    assert_eq!((c["environment"].as_str(), c["environment_source"].as_str()), (Some("prod"), Some("--environment")));
+}
+
+#[tokio::test]
+async fn names_resolve_inside_the_environment_and_slugs_keep_working() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC}")))
+        .respond_with(ok(json!({"id": SVC, "slug": "api"})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services/{SVC_DEV}")))
+        .respond_with(ok(json!({"id": SVC_DEV, "slug": "api-dev"})))
+        .mount(&env.server)
+        .await;
+    // -s <slug> without an environment: as always.
+    assert_eq!(env.run(&["service", "show", "-s", "api"]).await.json()["id"], SVC);
+    // An explicit environment fences: the slug is in another one.
+    let fenced = env.run(&["service", "show", "api", "--environment", "dev"]).await;
+    assert_eq!(fenced.code, 5, "{}", fenced.stderr);
+    assert!(fenced.error()["message"].as_str().unwrap().contains("no está en el environment «dev»"));
+    // From .fdt.toml it is a default, not a fence.
+    write_link(&env, Some(E_DEV));
+    assert_eq!(env.run(&["service", "show", "-s", "api"]).await.json()["id"], SVC);
+    // The linked service plus another environment: the app's service there.
+    write_link(&env, None);
+    let sibling = env.run(&["service", "show", "--environment", "dev"]).await;
+    assert_eq!(sibling.code, 0, "{}", sibling.stderr);
+    assert_eq!(sibling.json()["id"], SVC_DEV);
+    assert!(sibling.stderr.contains("Uso «api-dev»"), "{}", sibling.stderr);
+    // A database outside the explicit environment is not read.
+    let db = env.run(&["db", "show", "pg", "--environment", "dev"]).await;
+    assert_eq!(db.code, 5, "{}", db.stderr);
+}
+
+#[tokio::test]
+async fn service_create_adds_another_service_with_name_and_environment() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/services")))
+        .and(body_json(json!({"environment_id": E_DEV, "name": "api-qa", "auto_deploy": true, "branch": "develop"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "data": {
+            "service": {"id": "s-new", "slug": "api-qa-acme", "url": "https://api-qa-acme.foundathyon.dev", "branch": "develop"},
+            "workflow": {"status": "committed", "commit_sha": "abc1234"},
+            "first_deploy": {"mode": "none", "status": "none"}}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/configure")))
+        .respond_with(err(500, "never"))
+        .expect(0)
+        .mount(&env.server)
+        .await;
+    // Without a name: still refused, saying what is missing.
+    let refused = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev"]).await;
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert_eq!(refused.error()["scope"], "fdt.service_exists");
+    assert!(refused.error()["message"].as_str().unwrap().contains("falta --name"));
+    // --if-not-exists recognizes the one of the environment (not any of the app's).
+    let found = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--if-not-exists"]).await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert_eq!((found.json()["id"].as_str(), found.json()["created"].as_bool()), (Some(SVC_DEV), Some(false)));
+    // Several match and nothing says which: exit 2 with the candidates.
+    let ambiguous = env.run(&["service", "create", "--repo", "acme/api", "--if-not-exists"]).await;
+    assert_eq!(ambiguous.code, 2, "{}", ambiguous.stderr);
+    assert_eq!(ambiguous.error()["details"]["candidates"].as_array().unwrap().len(), 2);
+    // A name another service has.
+    let taken = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api dev"]).await;
+    assert_eq!(taken.error()["scope"], "deploy.service_name_taken");
+    // Dry run: the route and body of another service, and the URL it would likely get.
+    let dry = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api-qa", "--branch", "develop", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let d = dry.json();
+    assert!(d["path"].as_str().unwrap().ends_with("/apps/app1/deploy/services"));
+    assert_eq!(d["additional"], true);
+    assert_eq!(d["url"], "https://api-qa-acme.foundathyon.dev");
+    assert!(d["body"].get("port").is_none() && d["body"].get("workflow_mode").is_none(), "inherits from the first: {d}");
+    let image = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api-qa", "--first-deploy", "image:v1.2", "--dry-run"]).await;
+    assert_eq!(image.json()["body"]["first_deploy"], json!({"mode": "image", "image": "v1.2"}));
+    // --first-deploy is for another service only: the first one builds on the workflow commit.
+    let first_only = env.run(&["service", "create", "--repo", "acme/api", "--if-not-exists", "--name", "API", "--first-deploy", "build"]).await;
+    assert_eq!(first_only.code, 0, "--if-not-exists finds it before: {}", first_only.stderr);
+    // The real one.
+    let run = env.run(&["service", "create", "--repo", "acme/api", "--environment", "dev", "--name", "api-qa", "--branch", "develop", "--if-not-exists"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!((out["created"].as_bool(), out["additional"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(out["first_deploy"]["status"], "none");
+    assert!(run.stderr.contains("fdt deploy api-qa-acme"), "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn service_create_puts_the_first_service_in_the_environment() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps")))
+        .respond_with(ok(json!([{"id": "app2", "name": "web", "repository": {"full_name": "acme/web"}, "project_ids": [PROJECT]}])))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/apps/app2/deploy/configure")))
+        .and(body_json(json!({"port": 3000, "memory_mb": 256, "auto_deploy": true, "workflow_mode": "commit", "environment_id": E_DEV})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "data": {
+            "service": {"id": "s-web", "slug": "web-abc", "url": "https://web-abc.x"}, "workflow": {"status": "committed"}}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let build = env.run(&["service", "create", "--repo", "acme/web", "--first-deploy", "build", "--dry-run"]).await;
+    assert_eq!(build.code, 2, "{}", build.stderr);
+    assert!(build.error()["message"].as_str().unwrap().contains("--first-deploy solo vale"));
+    // The environment of .fdt.toml counts as the one in use.
+    write_link(&env, Some(E_DEV));
+    let run = env.run(&["service", "create", "--repo", "acme/web"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["additional"], false);
+    assert!(run.stderr.contains("en el environment «dev»"), "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn db_create_goes_to_the_environment_of_the_project() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .and(body_json(json!({"engine": "postgres", "name": "cache", "project_id": PROJECT, "environment_id": E_DEV})))
+        .respond_with(ok(json!({"id": "db-new", "name": "cache", "status": "provisioning"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    // No project anywhere: the flag that is missing.
+    let missing = env.run(&["db", "create", "cache", "--environment", "dev"]).await;
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    assert!(missing.error()["message"].as_str().unwrap().contains("--project"));
+    let run = env.run(&["db", "create", "cache", "-p", "tienda", "--environment", "dev"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    // Without an environment the body has none: Core uses the default one.
+    let dry = env.run(&["db", "create", "otra", "-p", "tienda", "--dry-run"]).await;
+    assert!(dry.json()["body"].get("environment_id").is_none());
+}
+
+#[tokio::test]
+async fn service_and_db_move_put_the_resource_in_the_target() {
+    let env = with_environments(Env::new().await, true).await;
+    Mock::given(method("PUT"))
+        .and(path(format!("/projects/{PROJECT}/environments/{E_DEV}/resources")))
+        .and(body_json(json!({"deploy_service_ids": [SVC]})))
+        .respond_with(ok(json!({"id": E_DEV, "name": "dev"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(format!("/projects/{PROJECT}/environments/{E_PROD}/resources")))
+        .and(body_json(json!({"database_ids": [DB_DEV]})))
+        .respond_with(ok(json!({"id": E_PROD, "name": "production"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let dry = env.run(&["service", "move", "api", "--to", "dev", "--dry-run"]).await;
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert_eq!(dry.json()["body"], json!({"deploy_service_ids": [SVC]}));
+    let run = env.run(&["service", "move", "api", "--to", "dev"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!((run.json()["moved"].as_bool(), run.json()["from"]["name"].as_str()), (Some(true), Some("production")));
+    // Already there: nothing sent.
+    let same = env.run(&["service", "move", "api-dev", "--to", "dev"]).await;
+    assert_eq!(same.json()["moved"], false);
+    let db = env.run(&["db", "move", "pg-dev", "--to", "production"]).await;
+    assert_eq!(db.code, 0, "{}", db.stderr);
+    let nowhere = env.run(&["db", "move", "pg", "--to", "staging"]).await;
+    assert_eq!(nowhere.code, 5, "{}", nowhere.stderr);
+}
+
+#[tokio::test]
+async fn link_saves_the_environment_and_checks_the_service_is_in_it() {
+    let env = with_environments(Env::new().await, true).await;
+    let wrong = env.run(&["link", "-p", "tienda", "--environment", "dev", "-s", "api"]).await;
+    assert_eq!(wrong.code, 5, "{}", wrong.stderr);
+    assert!(!env.cwd.path().join(".fdt.toml").exists());
+    let no_project = env.run(&["link", "--environment", "dev"]).await;
+    assert_eq!(no_project.code, 2, "{}", no_project.stderr);
+    let run = env.run(&["link", "-p", "tienda", "--environment", "dev", "-s", "api-dev"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let raw = std::fs::read_to_string(env.cwd.path().join(".fdt.toml")).unwrap();
+    assert!(raw.contains(E_DEV) && raw.contains("environment_name = \"dev\""), "{raw}");
+    // And it is used by default from then on.
+    assert_eq!(slugs(&env.run(&["service", "list"]).await), ["api-dev"]);
+    let c = env.run(&["context"]).await.json();
+    assert_eq!((c["environment"].as_str(), c["environment_source"].as_str()), (Some("dev"), Some(".fdt.toml")));
+
+    let off = with_environments(Env::new().await, false).await;
+    let disabled = off.run(&["link", "-p", "tienda", "--environment", "production"]).await;
+    assert_eq!(disabled.code, 4, "{}", disabled.stderr);
+}

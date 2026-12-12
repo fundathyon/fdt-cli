@@ -241,7 +241,7 @@ pub async fn set(ctx: &Ctx, mut a: SetArgs) -> Result<()> {
                 // A dry run does not read the password: the base has to exist,
                 // and the value stays a placeholder (a read token can dry-run it,
                 // and no secret read lands in the audit log).
-                let base = resolve::database(&t.api, &t.org.id, db).await?;
+                let base = ctx.database(&t.api, &t.org, db).await?;
                 ui::info(&format!(
                     "--dry-run: no se leen las credenciales de «{}»; aplicarlo guarda su cadena {} como secreto.",
                     s(&base, "name"),
@@ -249,7 +249,7 @@ pub async fn set(ctx: &Ctx, mut a: SetArgs) -> Result<()> {
                 ));
                 MASK.to_owned()
             } else {
-                super::db::connection_string(&t.api, &t.org, db, a.public).await?
+                super::db::connection_string(ctx, &t.api, &t.org, db, a.public).await?
             }
         } else if let Some(var) = &a.from_env {
             std::env::var(var).map_err(|_| {

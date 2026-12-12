@@ -2,6 +2,7 @@
 //! that matches several resources fails listing the candidates.
 
 use crate::api::{Api, enc};
+use crate::environments::Scope;
 use crate::failure::{Failure, Kind};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -226,16 +227,28 @@ pub async fn project_apps(api: &Api, org: &str, project: &str) -> Result<Vec<Val
         .unwrap_or_default())
 }
 
-pub async fn service(api: &Api, org: &str, query: &str) -> Result<Value> {
+/// A service by slug, name or id; with an environment scope, among the
+/// services in it (see [`Scope::pick`]).
+pub async fn service(api: &Api, org: &str, query: &str, scope: Option<&Scope>) -> Result<Value> {
     let (items, meta) = services_with_meta(api, org).await?;
     let filtered = meta["cli_filtered"] == true;
-    beyond_token(pick(&items, query, &["slug", "name"], "servicio", "fdt service list"), filtered)
+    let (keys, list) = (&["slug", "name"][..], "fdt service list");
+    let picked = match scope {
+        Some(sc) => sc.pick(&items, query, keys, "servicio", list, Scope::has_service),
+        None => pick(&items, query, keys, "servicio", list),
+    };
+    beyond_token(picked, filtered)
 }
 
-pub async fn database(api: &Api, org: &str, query: &str) -> Result<Value> {
+/// A database by name or id; with an environment scope, among those in it.
+pub async fn database(api: &Api, org: &str, query: &str, scope: Option<&Scope>) -> Result<Value> {
     let (view, filtered) = databases_view_scoped(api, org).await?;
     let items = view["databases"].as_array().cloned().unwrap_or_default();
-    beyond_token(pick(&items, query, &["name"], "base de datos", "fdt db list"), filtered)
+    let picked = match scope {
+        Some(sc) => sc.pick(&items, query, &["name"], "base de datos", "fdt db list", Scope::has_database),
+        None => pick(&items, query, &["name"], "base de datos", "fdt db list"),
+    };
+    beyond_token(picked, filtered)
 }
 
 pub async fn project(api: &Api, org: &str, query: &str) -> Result<Value> {

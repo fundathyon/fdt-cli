@@ -2,7 +2,7 @@
 name: fdt-databases
 description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente; también backups (manuales, programados, restaurar) y la papelera de bases borradas. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, migraciones contra la base de producción, un backup o respaldo, restaurar datos, recuperar una base borrada, o renombrar una base o pasarla a otro environment del proyecto. Explica URL interna vs pública.
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   owner: fundathyon
 ---
 
@@ -32,7 +32,7 @@ fdt env list -s tienda-web --json                      # DATABASE_URL aparece en
 - Nombre: 3-32, `a-z0-9-`. Motor: `postgres` (por defecto) o `mongo`, si la organización lo ofrece (`engines` en `fdt db list --json`; si no, exit 2 antes de enviar). `--db-name` / `--db-user` eligen el nombre interno y el usuario (por defecto `fd_<org>_<nombre>`).
 - `--wait` que agota `--timeout` sale con 8: la base sigue creándose.
 - Si la base ya existe sin proyecto: `fdt db link tienda-pg --project tienda` (una base pertenece a un solo proyecto y no sale de él: `db link` falla con `deploy.database_in_another_project` si ya es de otro, y `db unlink` está obsoleto y Core lo rechaza con `deploy.database_unlink_forbidden`; para quitarla, `fdt db delete`; para cambiar el nombre, `fdt db rename <base> <nombre>`, que no toca host, usuario ni contraseña, y si el nombre ya es de otra base sale 409 `deploy.database_name_taken`: elige otro).
-- Environment: `db create --project` y `db link` la dejan en el environment **por defecto** del proyecto (`fdt` no tiene `--environment`). Una base vive en un solo environment de su proyecto; para pasarla a otro, ver "Environments" abajo.
+- Environment: `db create --project` la deja en el environment en uso (`--environment <env>`, `FDT_ENVIRONMENT` o el de `.fdt.toml`) o, sin ninguno, en el **por defecto** del proyecto; `db link`, siempre en el por defecto. Una base vive en un solo environment de su proyecto; para pasarla a otro, ver "Environments" abajo.
 - `--from-db` guarda la cadena como **secreto** y nunca la imprime. Con `--dry-run` no lee la contraseña (vale con un token `read` y no deja lectura de secreto en la auditoría).
 
 ### MongoDB
@@ -67,19 +67,26 @@ environment y, si la persona pide una base para otro environment, crea otra
 (`fdt db create tienda-pg-dev -p tienda …`) y muévela.
 
 ```sh
-fdt api GET /projects/{project}/environments     # data.environments[].resources.database_ids: dónde está cada base
-fdt db show tienda-pg-dev --json                   # su id
-fdt api PUT /projects/{project}/environments/<env-id>/resources -d '{"database_ids":["<db-id>"]}'
+fdt db list --environment dev --json                              # las bases de dev (sin -p: el «dev» de cada proyecto)
+fdt db create tienda-pg-dev -p tienda --environment dev --wait --if-not-exists --json
+fdt env set DATABASE_URL --from-db tienda-pg-dev -s tienda-web-dev --environment dev   # las dos, de dev
+fdt db move tienda-pg-dev --to dev --dry-run --json                # pasar una que ya existe
 ```
 
-- Mover pide token `admin` y permiso de la persona; no toca datos, host ni
-  credenciales. Con `data.enabled: false` no hay otro environment al que
-  moverla (403 `projects.environments.disabled`).
+- Con `--environment` (o `FDT_ENVIRONMENT`) la base se busca en ese
+  environment: si está en otro, exit 5 y no se lee nada. Úsalo con
+  `--from-db`, `db url` y `db credentials` para no conectar `dev` a la base
+  de `production` por error.
+- `db create --environment` necesita el proyecto (`-p` o el de
+  `.fdt.toml`; si no, exit 2 pidiendo `--project`). Con `--if-not-exists`, si
+  la base ya existía en otro environment, lo avisa (no la mueve).
+- Mover (`fdt db move <base> --to <env>`) pide token `admin` y permiso de la
+  persona; no toca datos, host ni credenciales. Con `data.enabled: false`
+  (`fdt environment list`) no hay otro environment al que moverla: exit 4
+  `projects.environments.disabled`.
 - Solo se mueven bases ligadas a ese proyecto (si no, 422
   `projects.environments.resource_not_in_project`). No se liga a un segundo
   proyecto ni se desliga del suyo.
-- Si `fdt api` responde 404 sin `scope` ("el gateway no la expone"), esa API
-  aún no publica la ruta: se hace en el panel.
 
 ## Interna o pública
 

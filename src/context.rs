@@ -3,12 +3,13 @@
 
 use crate::api::Api;
 use crate::config::{self, Config, DEFAULT_SCOPE, Link, OrgRef, credential_key};
+use crate::environments::{self, Choice, Scope, Source};
 use crate::failure::{Failure, Kind, fail, fail_hint};
 use crate::output::Out;
 use crate::resolve;
 use crate::secrets;
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub struct Ctx {
@@ -25,6 +26,10 @@ pub struct Ctx {
     pub link: Option<(PathBuf, Link)>,
     pub org_flag: Option<String>,
     pub api_url_flag: Option<String>,
+    /// `--environment`.
+    pub environment_flag: Option<String>,
+    /// `FDT_ENVIRONMENT`.
+    pub environment_var: Option<String>,
 }
 
 /// Where the token in use came from.
@@ -38,7 +43,7 @@ pub struct TokenInfo {
 }
 
 impl Ctx {
-    pub fn new(json: bool, no_input: bool, org: Option<String>, api_url: Option<String>) -> Result<Self> {
+    pub fn new(json: bool, no_input: bool, org: Option<String>, api_url: Option<String>, environment: Option<String>) -> Result<Self> {
         let tty = crate::ui::tty();
         let home = config::home()?;
         let cwd = std::env::current_dir()?;
@@ -55,6 +60,8 @@ impl Ctx {
             link,
             org_flag: org.filter(|s| !s.trim().is_empty()),
             api_url_flag: api_url,
+            environment_flag: environment.filter(|s| !s.trim().is_empty()),
+            environment_var: std::env::var(environments::VAR).ok().filter(|s| !s.trim().is_empty()),
         })
     }
 
@@ -208,17 +215,60 @@ impl Ctx {
         }
     }
 
-    /// The service in `query` or the linked one.
+    /// The environment asked for: `--environment`, `FDT_ENVIRONMENT`, or the
+    /// one in `.fdt.toml` when the link is of `org` and of `project` (when the
+    /// command names another project, the linked environment is not its).
+    pub fn environment_choice(&self, org: &OrgRef, project: Option<&Value>) -> Option<Choice> {
+        let link = self.link.as_ref().and_then(|(_, l)| {
+            let other_project = project.is_some_and(|p| l.project.as_deref() != Some(resolve::id(p).as_str()));
+            if other_project { None } else { Some((l.org.as_deref()?, l.environment.as_deref()?)) }
+        });
+        environments::choose(self.environment_flag.as_deref(), self.environment_var.as_deref(), link, &org.id)
+    }
+
+    /// Where the environment would come from, without calling the API (for
+    /// `fdt context`): the value as given and its source.
+    pub fn environment_source(&self) -> (Option<String>, Source) {
+        if let Some(v) = &self.environment_flag {
+            return (Some(v.clone()), Source::Flag);
+        }
+        if let Some(v) = &self.environment_var {
+            return (Some(v.clone()), Source::Var);
+        }
+        if let Some(v) = self.link_value(|l| l.environment_name.clone().or(l.environment.clone())) {
+            return (Some(v), Source::Link);
+        }
+        (None, Source::Default)
+    }
+
+    /// The environment scope lists and names are cut to, if one was asked
+    /// for: in `project`, else in the linked project, else across the org.
+    pub async fn environment_scope(&self, api: &Api, org: &OrgRef, project: Option<&Value>) -> Result<Option<Scope>> {
+        let Some(choice) = self.environment_choice(org, project) else { return Ok(None) };
+        let linked = match project {
+            Some(_) => None,
+            None => self.project_opt(api, org, None).await?,
+        };
+        environments::scope(api, org, choice, project.or(linked.as_ref())).await.map(Some)
+    }
+
+    /// The service in `query` or the linked one, inside the environment in use.
     pub async fn service(&self, api: &Api, org: &OrgRef, query: Option<&str>) -> Result<Value> {
+        let scope = self.environment_scope(api, org, None).await?;
         let query = match query {
             Some(q) => q.to_owned(),
             None => match self.link_value(|l| l.service.clone()) {
-                Some(id) if self.link_value(|l| l.org.clone()).as_deref() == Some(org.id.as_str()) => id,
+                Some(id) if self.link_value(|l| l.org.clone()).as_deref() == Some(org.id.as_str()) => {
+                    return self.linked_service(api, org, &id, scope.as_ref()).await;
+                }
                 _ => {
                     if self.interactive {
-                        let services = resolve::services(api, &org.id).await?;
+                        let mut services = resolve::services(api, &org.id).await?;
+                        if let Some(sc) = &scope {
+                            services.retain(|v| sc.has_service(v));
+                        }
                         if services.is_empty() {
-                            return Err(fail_hint(Kind::NotFound, "La organización no tiene servicios.", "fdt service create"));
+                            return Err(fail_hint(Kind::NotFound, "No hay servicios aquí.", "fdt service create"));
                         }
                         let labels: Vec<String> = services.iter().map(|s| crate::output::s(s, "slug")).collect();
                         let i = crate::ui::select("Servicio", &labels)?;
@@ -228,7 +278,55 @@ impl Ctx {
                 }
             },
         };
-        resolve::service(api, &org.id, &query).await
+        resolve::service(api, &org.id, &query, scope.as_ref()).await
+    }
+
+    /// The service of `.fdt.toml`. With an environment named for this command
+    /// that it is not in, the service of the same app in that environment:
+    /// `fdt deploy --environment dev` in a repo linked to production deploys
+    /// the app's dev service.
+    async fn linked_service(&self, api: &Api, org: &OrgRef, id: &str, scope: Option<&Scope>) -> Result<Value> {
+        let services = resolve::services(api, &org.id).await?;
+        let linked = resolve::pick(&services, id, &["slug", "name"], "servicio", "fdt service list")?;
+        let Some(sc) = scope.filter(|sc| sc.choice.source.explicit() && !sc.has_service(&linked)) else {
+            return Ok(linked);
+        };
+        let app = linked["app_id"].as_str().unwrap_or_default();
+        let siblings: Vec<&Value> = services
+            .iter()
+            .filter(|v| !app.is_empty() && v["app_id"].as_str() == Some(app) && v["status"] != "deleting" && sc.has_service(v))
+            .collect();
+        let slug = crate::output::s(&linked, "slug");
+        match siblings.as_slice() {
+            [one] => {
+                crate::ui::info(&format!(
+                    "Uso «{}», el servicio de la app en «{}» ({}), en vez del de .fdt.toml («{slug}»).",
+                    crate::output::s(one, "slug"),
+                    sc.label(),
+                    sc.choice.source.label()
+                ));
+                Ok((*one).clone())
+            }
+            [] => Err(Failure::new(
+                Kind::NotFound,
+                format!("La app del servicio de .fdt.toml («{slug}») no tiene servicio en el environment «{}» ({}).", sc.label(), sc.choice.source.label()),
+            )
+            .hint(format!("crea uno: fdt service create --app {app} --name <nombre> --environment {} (o -s <servicio>)", sc.choice.query))
+            .into()),
+            several => Err(Failure::new(
+                Kind::Ambiguous,
+                format!("La app tiene {} servicios en el environment «{}»: indica cuál.", several.len(), sc.label()),
+            )
+            .details(json!({"candidates": several.iter().map(|v| crate::output::s(v, "slug")).collect::<Vec<_>>()}))
+            .hint("-s <servicio>")
+            .into()),
+        }
+    }
+
+    /// A database by name or id, inside the environment in use.
+    pub async fn database(&self, api: &Api, org: &OrgRef, query: &str) -> Result<Value> {
+        let scope = self.environment_scope(api, org, None).await?;
+        resolve::database(api, &org.id, query, scope.as_ref()).await
     }
 
     /// Destructive commands: `--confirm <exact name>`, or typed at a terminal.

@@ -2,7 +2,7 @@
 name: foundathyon
 description: Punto de entrada para todo lo que tenga que ver con Foundathyon (plataforma para crear, desplegar y operar apps), aunque la persona no nombre ningún comando. Explica cómo se organiza (organización, proyecto, environments como production o dev) y qué es cada producto (Deploy, dominios propios, bases de datos con backups, Accounts para login de usuarios, Cronify), cómo empezar con `fdt` y qué skill usar para cada petición. Actívala cuando la persona mencione Foundathyon, pida crear una app desde cero, "empezar con Foundathyon", "qué puedo hacer en Foundathyon", o una tarea que cruce varios productos (una app con login y base de datos desplegada).
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
   owner: fundathyon
 ---
 
@@ -26,7 +26,9 @@ Organización (plan, miembros, tokens)            → skill fdt-org
 ```
 
 Cada proyecto tiene un environment por defecto (`production` en los que ya
-existían) y lo que `fdt` crea va ahí. Una app (repo) puede tener varios
+existían) y lo que `fdt` crea va ahí, salvo que se elija otro con
+`--environment <env>` (o `FDT_ENVIRONMENT`, o `fdt link --environment`);
+`fdt environment list|create|…` los gestiona. Una app (repo) puede tener varios
 servicios, uno por environment o varios en el mismo; una base es de un solo
 proyecto y un solo environment. Los environments son independientes (no hay
 promover ni comparar) y no son los de GitHub. Si la organización no los tiene

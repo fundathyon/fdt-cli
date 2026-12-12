@@ -2,7 +2,7 @@
 name: fdt-basics
 description: Reglas base para operar la infraestructura de una organización en Foundathyon con el CLI `fdt` (proyectos y sus environments, servicios, deploys, logs, variables, bases de datos). Actívala siempre que la persona pida desplegar, ver el estado o los logs de un servicio, cambiar variables de entorno, crear o conectar una base de datos, ver o cambiar los environments de un proyecto (production, dev, staging), o cualquier cosa de Foundathyon, aunque no diga "fdt". Cubre comprobar sesión y contexto, --json, códigos de salida, niveles de token y qué nunca hacer sin permiso explícito.
 metadata:
-  version: "0.8.0"
+  version: "0.9.0"
   owner: fundathyon
 ---
 
@@ -36,9 +36,11 @@ fdt doctor --json      # si algo de lo anterior falla: API, sesión, org, .fdt.t
   `FDT_TOKEN`. **Nunca** le pidas que pegue un token en el chat.
 - Sin organización activa: `fdt use <org>` o `--org <org>` en cada comando.
 - Si `fdt context` no muestra proyecto o servicio y el repo es el de la tarea:
-  `fdt link --project <p> --service <s>` (escribe `.fdt.toml`). `.fdt.toml`
-  guarda un solo servicio: si la app del repo tiene varios (uno por
-  environment, por ejemplo), nombra el que toca con `-s` en cada comando.
+  `fdt link --project <p> --service <s>` (escribe `.fdt.toml`; con
+  `--environment <env>` guarda también el environment). `.fdt.toml` guarda un
+  solo servicio: si la app del repo tiene varios (uno por environment, por
+  ejemplo), nombra el que toca con `-s`, o pasa `--environment <env>`: sin
+  servicio en el comando, `fdt` usa el de la misma app en ese environment.
 
 ## Siempre
 
@@ -110,13 +112,16 @@ hay promover ni comparar: cada environment es independiente. Los environments
 de una organización comparten red: conecta cada servicio a la base de su
 environment.
 
-`fdt` aún no tiene `--environment` ni comandos `fdt environment …`: se usan
-estas rutas con `fdt api` (o el panel). `{project}` es el proyecto de
-`.fdt.toml`; sin él, pon el `id` de `fdt project show <proyecto> --json`.
-`fdt api` imprime la respuesta entera de Core: los datos van en `data`.
+El environment en uso sale, por prioridad, de `--environment <env>` (nombre,
+slug o id), de `FDT_ENVIRONMENT`, del `.fdt.toml` (`fdt link --environment`)
+y, para crear, del de por defecto del proyecto. `fdt context --json` lo
+muestra en `environment` y `environment_source`.
 
 ```sh
-fdt api GET /projects/{project}/environments   # data.enabled y data.environments[] (el de por defecto primero)
+fdt environment list -p <proyecto> --json   # data.enabled y data.environments[] (el de por defecto primero)
+fdt service list --environment dev --json    # solo los de dev (sin -p: el «dev» de cada proyecto)
+fdt db list --environment dev --json
+fdt status --environment dev
 ```
 
 - Cada environment: `id`, `name`, `slug`, `is_default` y `resources`
@@ -124,38 +129,43 @@ fdt api GET /projects/{project}/environments   # data.enabled y data.environment
   Cronify). Un servicio dice el suyo en `environment_id`
   (`fdt service show <svc> --json`); una base, solo por estar en
   `database_ids` de un environment.
+- Con `--environment` (o `FDT_ENVIRONMENT`) un servicio o una base se busca
+  dentro de ese environment: uno que está en otro es exit 5 aunque lo nombres
+  por slug (es para no tocar `production` creyendo que es `dev`). El del
+  `.fdt.toml` solo es un valor por defecto: `-s <slug>` encuentra cualquiera.
 - `data.enabled: false`: la organización no tiene environments activados.
-  Todo está en el de por defecto y funciona como siempre; crear, renombrar,
-  borrar o mover responde 403 `projects.environments.disabled`. No lo
-  intentes: díselo a la persona y sigue sin environments.
-- Si `fdt api` responde 404 sin `scope` ("el gateway no la expone"), esa API
-  aún no publica la ruta: hazlo en el panel.
+  Todo está en el de por defecto y funciona como siempre; `fdt environment
+  list` lo dice, y crear, renombrar, borrar o mover environments, o crear
+  algo con `--environment`, sale con 4 `projects.environments.disabled`. No
+  lo intentes: díselo a la persona y sigue sin `--environment`.
 
 Cambios (token `admin` y rol owner/admin o permiso manage del proyecto; con
-`read` o `deploy`, exit 4 `cli.token_level`). Pide permiso nombrando el
-environment:
+`read` o `deploy`, exit 4 `cli.token_level`). El proyecto es `-p` o el de
+`.fdt.toml`. Pide permiso nombrando el environment:
 
 ```sh
-fdt api POST /projects/{project}/environments -d '{"name":"staging"}'                  # 201; data = el environment
-fdt api PATCH /projects/{project}/environments/<env-id> -d '{"name":"qa"}'             # renombrar (cambia el slug)
-fdt api PATCH /projects/{project}/environments/<env-id> -d '{"is_default":true}'      # hacerlo el de por defecto
-fdt api PUT /projects/{project}/environments/<env-id>/resources -d '{"deploy_service_ids":["<svc-id>"],"database_ids":["<db-id>"]}'   # mover aquí
-fdt api DELETE /projects/{project}/environments/<env-id>                               # solo si está vacío
-fdt api DELETE /projects/{project}/environments/<env-id> -q new_default_id=<otro-id>  # si era el de por defecto
+fdt environment create staging -p <proyecto> --if-not-exists --json   # data = el environment (created)
+fdt environment rename staging qa -p <proyecto>                       # cambia también el slug
+fdt environment set-default qa -p <proyecto>
+fdt service move <servicio> --to qa                                   # mover; no cambia URL, variables ni deploys
+fdt db move <base> --to qa
+fdt environment delete qa -p <proyecto> --confirm qa --dry-run        # solo si está vacío
+fdt environment delete production -p <proyecto> --confirm production --new-default qa   # el de por defecto
 ```
 
 - Nombre: 1-63 caracteres con alguna letra o dígito; único en el proyecto
-  (409 `projects.environments.name_taken`); hasta 100 por proyecto (409
-  `projects.environments.limit_reached`). `is_default: false` no vale (422):
-  el de por defecto se cambia eligiendo otro.
-- Mover: los ids tienen que ser recursos vivos del proyecto (si uno no lo es,
-  no se mueve nada: 422 `projects.environments.resource_not_in_project`);
-  salen del environment donde estaban. Devuelve el environment con sus
-  `resources`.
-- Borrar: con algo dentro, 409 `projects.environments.not_empty` (mueve o
-  borra antes lo que tenga, con permiso); el último del proyecto no se borra
-  (409 `projects.environments.last_environment`). Sin `new_default_id`, el
-  de por defecto pasa al más antiguo que quede.
+  (`projects.environments.name_taken`); hasta 100 por proyecto
+  (`projects.environments.limit_reached`). El de por defecto se cambia
+  eligiendo otro (`set-default`).
+- Mover: solo servicios y bases vivos del proyecto
+  (`projects.environments.resource_not_in_project`, no se mueve nada).
+- Borrar: `fdt` comprueba antes de preguntar que esté vacío
+  (`projects.environments.not_empty`, con lo que tiene en
+  `error.details.resources`) y que no sea el último
+  (`projects.environments.last_environment`). Sin `--new-default`, el de por
+  defecto pasa al más antiguo que quede.
+- `fdt api` rellena `{environment}` (el environment en uso o el de por
+  defecto) para rutas que `fdt` no cubra.
 
 ## Seguridad: reglas que no se negocian
 
@@ -191,9 +201,8 @@ fdt api DELETE /projects/{project}/environments/<env-id> -q new_default_id=<otro
 5. **Lo que no existe**: `logs -f` (en vivo), descargar un backup o
    restaurarlo en otra base, activar el acceso público de una base, desplegar un commit concreto
    (`deploy` usa la cabeza de la rama; para volver a una imagen anterior está
-   `fdt rollback --tag|--digest|--to`), elegir el environment en un comando
-   de `fdt` (no hay `--environment`: usa las rutas de "Environments"), y
-   promover o comparar environments (no existe ni en la API). No los simules
+   `fdt rollback --tag|--digest|--to`), promover o comparar environments
+   (no existe ni en la API) y tokens limitados a un environment. No los simules
    con `fdt api` a ciegas; dile a la persona que hoy no se puede.
 
 ## Recetas cortas

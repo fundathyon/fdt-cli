@@ -117,14 +117,26 @@ fdt service diagnose tienda-web      # si algo no levanta
   despliega `fdt deploy`.
 - Después, el servicio se nombra por su nombre (el de la app, es decir el del
   repo: `tienda-web`; otro con `--name`) o por su slug (`tienda-web-acme`).
-- **Solo el primer servicio de la app**: si la app ya tiene servicio, `create` falla
-  (`fdt.service_exists`, sale con 1: ver Códigos de salida); con `--if-not-exists` devuelve uno de los suyos, aunque su
-  subdominio lleve sufijo. Core admite varios servicios por app (en el mismo
-  environment del proyecto o en distintos, cada uno con su nombre, rama y
-  `auto_deploy`); `fdt` aún no los crea ni tiene `--environment`: el servicio
-  nace en el environment por defecto del proyecto, y los demás se crean en el
-  panel o con `fdt api` (la skill `fdt-deploy` trae la ruta). La salida trae `created` y, al crear, `workflow`
+- **Environment**: el servicio nace en el environment en uso (`--environment`,
+  `FDT_ENVIRONMENT` o el de `.fdt.toml`; ver [Environments](#environments)) o,
+  sin ninguno, en el de por defecto del proyecto.
+- **Varios servicios por app**: si la app no tiene servicio, `create` crea el
+  primero (`configure`). Si ya tiene y pasas `--name` y un environment, crea
+  **otro** servicio de la app ahí (`POST …/apps/{app}/deploy/services`): hereda
+  del primero el Dockerfile, la imagen, el secreto del registry, el
+  `workflow_mode` y, si no los pasas, el puerto y la memoria; no lanza deploy
+  (luego `fdt deploy <slug> --wait`). Si falta `--name` o el environment, falla
+  (`fdt.service_exists`, sale con 1) diciendo qué falta. `--if-not-exists`
+  devuelve el servicio de la app que encaje con el environment y el `--name`
+  que pases (sin ninguno, el único que tenga), aunque su subdominio lleve
+  sufijo; si no hay ninguno, crea como arriba; si encajan varios, sale con 2 y
+  los lista. La salida trae `created`, `additional` y, al crear, `workflow`
   (`status`: `pull_request_open`, `committed`, `failed` o `not_installed`).
+
+  ```sh
+  fdt service create --repo acme/tienda-web -p tienda --environment dev \
+    --name tienda-web-dev --branch develop --if-not-exists
+  ```
 - Un token limitado a proyectos puede crear el servicio de una app de su
   proyecto (Core lo autoriza por la app).
 
@@ -178,7 +190,8 @@ que el token no cubre llega a Core y sale con 4 (`cli.token_scope`), no con 5.
 Cada comando trabaja sobre una organización, y algunos sobre un proyecto o un
 servicio. Se eligen en este orden:
 
-1. Flags: `--org` (o `FDT_ORG`), `--project`, el servicio como argumento o
+1. Flags: `--org` (o `FDT_ORG`), `--project`, `--environment` (o
+   `FDT_ENVIRONMENT`), el servicio como argumento o
    `-s/--service`. `-s` funciona en todos los comandos de servicio; el
    argumento, donde no se confunde con otro: en `env set|unset` solo si no
    puede ser una variable (`fdt env set tienda-web-acme FOO=1`: el slug lleva
@@ -190,7 +203,48 @@ servicio. Se eligen en este orden:
 
 Todo acepta nombre, slug o id. Si un nombre coincide con varios recursos, el
 comando falla con código 2 y lista los candidatos. `fdt context` muestra el
-contexto sin llamar a la API; `fdt doctor` comprueba todo.
+contexto sin llamar a la API (también el environment y de dónde sale); `fdt
+doctor` comprueba todo.
+
+## Environments
+
+Organización → proyecto → **environment** (`production`, `dev`, `staging`…) →
+servicios y bases. Se activan por organización: sin ellos todo vive en el
+environment por defecto de cada proyecto, `fdt environment list` lo dice y lo
+que escribe (crear, renombrar, borrar, mover, o crear algo con
+`--environment`) falla con `projects.environments.disabled` (exit 4).
+
+```sh
+fdt environment list -p tienda
+fdt environment create staging -p tienda --if-not-exists
+fdt environment rename staging qa -p tienda
+fdt environment set-default qa -p tienda
+fdt environment delete qa -p tienda --confirm qa              # solo vacío; el de por defecto: --new-default <env>
+fdt service list --environment dev                            # filtra (sin -p: los «dev» de todos los proyectos)
+fdt deploy --environment dev                                  # en un repo enlazado: el servicio de la app en dev
+fdt service create --repo acme/web -p tienda --environment dev --name web-dev
+fdt db create web-pg -p tienda --environment dev
+fdt service move web-dev --to staging                         # no cambia URL, variables ni deploys
+fdt db move web-pg --to staging
+fdt link -p tienda --environment dev -s web-dev               # lo guarda en .fdt.toml
+```
+
+El environment en uso sale, por prioridad, de `--environment`, de
+`FDT_ENVIRONMENT`, del `.fdt.toml` (`fdt link --environment`) y, para crear,
+del de por defecto del proyecto. Con uno de los tres primeros:
+
+- `service list`, `db list` y `status` muestran solo lo que vive en él (stderr
+  lo avisa); sin proyecto, el environment con ese nombre de cada proyecto.
+- Un servicio o una base se busca por nombre dentro de él. Con
+  `--environment`/`FDT_ENVIRONMENT`, uno que está en otro environment es un
+  error (exit 5), también por slug; el de `.fdt.toml` es solo un valor por
+  defecto y `-s <slug>` sigue encontrando cualquier servicio.
+- Sin servicio en el comando, el de `.fdt.toml`; si `--environment` nombra
+  otro environment, el servicio de la misma app en él (si hay varios, exit 2).
+- `service create` y `db create` crean ahí.
+
+Crear, renombrar, cambiar el de por defecto, borrar y mover piden un token
+`admin`; leer, cualquiera.
 
 ## Comandos
 
@@ -199,11 +253,13 @@ contexto sin llamar a la API; `fdt doctor` comprueba todo.
 | `fdt login` · `logout` · `whoami` | Sesión: login por dispositivo o con token; quién eres y qué permite el token |
 | `fdt token create\|list\|revoke` | Tokens `fdt_…` con organización, proyectos, nivel y caducidad |
 | `fdt use <org>` | Organización por defecto de la máquina |
-| `fdt link` · `unlink` | Ata la carpeta a org/proyecto/servicio en `.fdt.toml` |
+| `fdt link` · `unlink` | Ata la carpeta a org/proyecto/environment/servicio en `.fdt.toml` |
 | `fdt context` · `status` · `doctor` | Contexto local, resumen con servicios y bases, diagnóstico de la instalación |
 | `fdt org list\|show\|usage\|members` | Organizaciones, detalle, consumo frente al plan, miembros |
 | `fdt project list\|show\|create\|rename\|delete` | Proyectos (`rename` cambia nombre y/o `--description`) |
-| `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502). `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
+| `fdt environment list\|create\|rename\|set-default\|delete` | Environments de un proyecto (`-p` o el de `.fdt.toml`); `delete` exige `--confirm <nombre>` y acepta `--new-default <env>` |
+| `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502). `create --name --environment` crea otro servicio de una app que ya tiene. `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
+| `fdt service move` · `fdt db move` | Pasan un servicio o una base a otro environment de su proyecto (`--to <env>`) |
 | `fdt service setup` | Solo lectura: workflow, Dockerfiles sugeridos, token vivo; `--write-workflow` lo escribe en el repo |
 | `fdt service install-workflow` | Instala workflow y secreto en GitHub (`--mode pull_request\|commit`, por defecto el modo del servicio, o `commit` si es `manual`; avisa si es otro; commit dispara un build: haz `git pull`) |
 | `fdt service rotate-registry-token` | Token `fdr_` nuevo; revoca el anterior. Exige `--confirm` y `--output` o `--reveal` |
@@ -223,7 +279,7 @@ contexto sin llamar a la API; `fdt doctor` comprueba todo.
 | `fdt db link\|rename\|connect` | Poner en un proyecto una base que no tiene ninguno (una base pertenece a un solo proyecto y no sale de él: muévela de environment o bórrala); cambiar su nombre (`rename <base> <nombre>`); abrir `psql`/`mongosh` |
 | `fdt db backups list\|create\|restore\|delete\|policy` | Backups: listar con la programación y los límites del plan, sacar uno (`--wait`), restaurar sobre la misma base (`--confirm <base>`, `--wait`), borrar (`--confirm <id>`) y programar (`--enable --every 1d --copies 7`, `--disable`) |
 | `fdt db trash` · `undelete` | Bases borradas en la papelera (24 h) y recuperarlas con el mismo host y credenciales (`--name` si otra tomó su nombre) |
-| `fdt api <MÉTODO> <ruta>` | Llamada cruda autenticada (como `gh api`); `{org}`, `{project}`, `{service}` se rellenan. Con un error HTTP stdout queda vacío y el cuerpo va en `error.details.body` |
+| `fdt api <MÉTODO> <ruta>` | Llamada cruda autenticada (como `gh api`); `{org}`, `{project}`, `{environment}`, `{service}` se rellenan. Con un error HTTP stdout queda vacío y el cuerpo va en `error.details.body` |
 | `fdt skills [list\|add\|remove\|update]` · `completions` · `update` | Skills para agentes (`add all`, `remove all`; un nombre que no existe sale con 5), autocompletado, actualizar |
 
 ## Salida
@@ -347,6 +403,7 @@ el mismo `name:` en su `SKILL.md`; esas las salta con un aviso (y en
 |---|---|
 | `FDT_TOKEN` | Token a usar (no se guarda) |
 | `FDT_ORG` | Organización (como `--org`) |
+| `FDT_ENVIRONMENT` | Environment del proyecto (como `--environment`; el flag manda) |
 | `FDT_API_URL` | URL de la API (como `--api-url`) |
 | `FDT_NO_INPUT` | Como `--no-input` |
 | `FDT_HOME` | Carpeta de configuración (por defecto `~/.fdt`) |

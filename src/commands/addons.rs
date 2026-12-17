@@ -1,5 +1,5 @@
 //! `fdt addons list`: the paid extras ("Servicios extra", add-ons) of an
-//! organization, read from Core's `GET …/usage` (`deploy_addons`, Core 1.92.0).
+//! organization, read from Core's `GET …/usage` (`deploy_addons`, Core 1.94.0).
 //!
 //! Only the read side is here. Buying, cancelling and resizing extras, and the
 //! price catalogue, live in payments, which the public gateway does not expose
@@ -132,7 +132,7 @@ pub async fn list(ctx: &Ctx) -> Result<()> {
         // An older Core, or payments reports no add-ons: say so instead of "none".
         let data = json!({"reported": false, "units": []});
         return ctx.out.print(&data, || {
-            "Core no informa de extras de pago (necesita Core 1.92.0 o posterior y un payments con extras).".to_owned()
+            "Core no informa de extras de pago (necesita Core 1.94.0 o posterior y un payments con extras).".to_owned()
         });
     }
     let mut data = addons.clone();

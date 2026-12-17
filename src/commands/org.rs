@@ -82,7 +82,7 @@ fn label(key: &str) -> String {
     }
 }
 
-/// Plan alone against paid extras (`deploy_addons`, Core 1.92.0): the plan's own
+/// Plan alone against paid extras (`deploy_addons`, Core 1.94.0): the plan's own
 /// cupo with what the included resources use, and the extra units in use out
 /// of those bought. Nothing when Core does not report add-ons.
 fn addon_rows(addons: &Value) -> Vec<Vec<String>> {

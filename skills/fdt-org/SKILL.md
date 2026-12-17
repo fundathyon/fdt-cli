@@ -55,7 +55,7 @@ y `fdt org usage` los separan: `deploy_addons.plan` es el cupo del plan solo, y
 `status` (`active`, o `canceling` con `ends_at`), `usable` (`false` si no está
 pagada) y `held_by` (el servicio o base que la ocupa; `null` si está libre).
 `covered: false` quiere decir que un cobro falló y los extras ya no suman.
-Con un Core anterior a 1.92.0 `fdt addons list` sale con `reported: false`.
+Con un Core anterior a 1.94.0 `fdt addons list` sale con `reported: false`.
 
 `fdt` solo **lee** los extras. Comprar, cancelar, cambiar de tamaño y ver los
 precios se hace en el panel (Facturación, solo el owner): no ofrezcas ni

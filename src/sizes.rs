@@ -17,6 +17,7 @@
 //! fdt never buys an extra: when one is needed it says which and what it
 //! costs, and exits with the quota code (6).
 
+use crate::api::{Api, enc};
 use crate::failure::{Failure, Kind};
 use serde_json::{Value, json};
 
@@ -418,6 +419,32 @@ pub fn all(limits: &Value, catalog: &Catalog) -> Vec<Estimate> {
         out.extend(DATABASE_SIZES.iter().filter_map(|s| database(limits, catalog, Some(s.code))));
     }
     out
+}
+
+/// `GET …/addons/catalog`, Core's proxy to payments' catalog (any member, CLI
+/// tokens included). A failure only leaves the prices unknown.
+pub async fn read_catalog(api: &Api, org: &str) -> Catalog {
+    match api.get(&format!("/organizations/{}/addons/catalog", enc(org))).await {
+        Ok(data) => Catalog::from_data(&data),
+        Err(_) => Catalog::Failed,
+    }
+}
+
+/// `GET …/deploy/limits`; `Null` when it cannot be read (an older Core, a
+/// token that may not): then Core alone decides, as before extras.
+pub async fn read_limits(api: &Api, org: &str) -> Value {
+    api.get(&format!("/organizations/{}/deploy/limits", enc(org))).await.unwrap_or(Value::Null)
+}
+
+/// The estimate of a new service of `memory_mb`, reading the catalog only
+/// when a price is needed.
+pub async fn service_estimate(api: &Api, org: &str, memory_mb: u32) -> Option<Estimate> {
+    let limits = read_limits(api, org).await;
+    let estimate = service(&limits, &Catalog::Unread, memory_mb)?;
+    if !estimate.needs_catalog() {
+        return Some(estimate);
+    }
+    service(&limits, &read_catalog(api, org).await, memory_mb)
 }
 
 #[cfg(test)]

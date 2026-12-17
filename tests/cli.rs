@@ -3725,3 +3725,136 @@ async fn protection_tags_are_never_versions() {
     assert_eq!(create.code, 2, "{}", create.stderr);
     assert!(create.error()["message"].as_str().unwrap().contains("fd-keep-"));
 }
+
+// ---------------------------------------------------------------- sizes
+
+/// `GET …/deploy/limits` of a Free org: one included service of up to 256 MB
+/// (`services_used` of 1), one included database, a free svc_s unit.
+fn size_limits(services_used: i64, databases_used: i64) -> Value {
+    json!({"plan_slug": "free", "service_memory_mb_max": 512, "service_memory_mb_options": [256, 512],
+        "database_plan": {"memory_mb": 256, "storage_mb": 1024},
+        "addons": {"covered": true,
+            "plan": {"services": {"used": services_used, "limit": 1}, "services_memory_mb": {"used": services_used * 256, "limit": 256},
+                "service_memory_mb_max": 256, "databases": {"used": databases_used, "limit": 1}},
+            "services": {"total": 1, "used": 0, "free": 1, "unpaid": 0, "by_size": [{"code": "svc_s", "memory_mb": 512,
+                "total": 1, "used": 0, "free": 1, "unpaid": 0,
+                "units": [{"id": "adu_free", "status": "active", "usable": true, "held_by": null}]}]},
+            "databases": {"total": 0, "used": 0, "free": 0, "unpaid": 0, "by_size": []}}})
+}
+
+/// Payments' catalog as Core's proxy relays it (cents).
+fn addons_catalog() -> Value {
+    let price = |cents: i64| json!({"unit_amount": cents, "currency": "usd"});
+    json!([
+        {"code": "svc_xs", "kind": "service", "memory_mb": 256, "cpu_millis": 250, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(100), "year": price(1200)}},
+        {"code": "svc_s", "kind": "service", "memory_mb": 512, "cpu_millis": 500, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(200), "year": price(2400)}},
+        {"code": "svc_m", "kind": "service", "memory_mb": 1024, "cpu_millis": 1000, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(400), "year": price(4800)}},
+        {"code": "db_xs", "kind": "database", "memory_mb": 256, "storage_mb": 1024, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(100), "year": price(1200)}},
+        {"code": "db_s", "kind": "database", "memory_mb": 512, "storage_mb": 5120, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(300), "year": price(3600)}},
+        {"code": "db_m", "kind": "database", "memory_mb": 1024, "storage_mb": 10240, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(500), "year": price(6000)}},
+        {"code": "db_l", "kind": "database", "memory_mb": 1024, "storage_mb": 20480, "sold_in": ["free", "starter", "pro"], "prices": {"month": price(800), "year": price(9600)}},
+    ])
+}
+
+async fn mount_sizes(env: &Env, limits: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/limits")))
+        .respond_with(ok(limits))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/addons/catalog")))
+        .respond_with(ok(addons_catalog()))
+        .mount(&env.server)
+        .await;
+}
+
+async fn env_for_service_create() -> Env {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/apps")))
+        .respond_with(ok(json!([{"id": "app1", "slug": "web", "repository": {"full_name": "acme/web"}}])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/services")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true, "data": [],
+            "meta": {"limits": {"service_memory_mb_options": [256, 512]}}})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/subdomain")))
+        .respond_with(ok(json!({"suffix": "acme", "domain": "foundathyon.dev"})))
+        .mount(&env.server)
+        .await;
+    env
+}
+
+#[tokio::test]
+async fn service_create_says_the_size_is_included_before_creating() {
+    let env = env_for_service_create().await;
+    mount_sizes(&env, size_limits(0, 0)).await;
+    let run = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "xs", "--dry-run"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let plan = run.json();
+    assert_eq!(plan["body"]["memory_mb"], 256);
+    assert_eq!(plan["size"]["status"], "included");
+    assert_eq!(plan["size"]["code"], "svc_xs");
+    assert!(run.stderr.contains("Servicio XS (256 MB): incluido en tu plan."), "{}", run.stderr);
+    // Included: no price was needed, the catalog is not read.
+    let requests = env.server.received_requests().await.unwrap();
+    assert!(!requests.iter().any(|r| r.url.path().ends_with("/addons/catalog")));
+}
+
+#[tokio::test]
+async fn service_create_uses_a_free_paid_extra_of_the_size() {
+    let env = env_for_service_create().await;
+    mount_sizes(&env, size_limits(1, 0)).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/apps/app1/deploy/configure")))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"success": true, "status_code": 201, "data": {
+            "service": {"id": SVC, "slug": "web-acme", "url": "https://web-acme.foundathyon.dev", "app_id": "app1", "memory_mb": 512},
+            "workflow": {"mode": "commit", "status": "committed", "commit_sha": "abcdef0123"}}})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "s"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!(out["size"]["status"], "prepaid");
+    assert_eq!(out["size"]["free_units"], 1);
+    assert!(run.stderr.contains("usa un extra ya pagado (svc_s, 1 libre)"), "{}", run.stderr);
+    let req = env.server.received_requests().await.unwrap().into_iter().find(|r| r.method.as_str() == "POST").unwrap();
+    let body: Value = serde_json::from_slice(&req.body).unwrap();
+    assert_eq!(body["memory_mb"], 512);
+}
+
+#[tokio::test]
+async fn service_create_without_room_names_the_extra_and_its_price_and_sends_nothing() {
+    let env = env_for_service_create().await;
+    mount_sizes(&env, size_limits(1, 0)).await;
+    let run = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "xs"]).await;
+    assert_eq!(run.code, 6, "{}", run.stderr);
+    let e = run.error();
+    assert_eq!(e["kind"], "quota");
+    assert_eq!(e["scope"], "quota.deploy.services");
+    assert_eq!(e["details"]["suggested_addon_code"], "svc_xs");
+    assert_eq!(e["details"]["size"]["status"], "needs_addon");
+    // Free pays extras a year ahead.
+    assert_eq!(e["details"]["size"]["price"], json!({"amount": 1200, "currency": "usd", "interval": "year", "text": "$12/año"}));
+    assert!(e["hint"].as_str().unwrap().contains("Plan y facturación"), "{e}");
+    assert!(run.stderr.contains("no hay cupo: necesitas un extra XS (svc_xs, $12/año)"), "{}", run.stderr);
+    let requests = env.server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.method.as_str() == "GET"), "fdt never buys nor creates");
+}
+
+#[tokio::test]
+async fn service_create_refuses_size_and_memory_that_disagree() {
+    let env = Env::new().await;
+    // No mocks: nothing may reach the API.
+    let run = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "s", "--memory", "256"]).await;
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.error()["message"].as_str().unwrap().contains("no coinciden"));
+    let bad = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "xl"]).await;
+    assert_eq!(bad.code, 2, "{}", bad.stderr);
+}

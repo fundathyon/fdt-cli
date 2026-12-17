@@ -547,9 +547,15 @@ pub struct ServiceCreate {
     /// Puerto en el que escucha el contenedor (por defecto 3000; en un servicio adicional, el del primero).
     #[arg(long)]
     pub port: Option<u16>,
-    /// Memoria en MB: 256, 512 o 1024, lo que deje el plan (Free y Starter, 256). Por defecto 256; en un
-    /// servicio adicional, la del primero. Alias: --size.
-    #[arg(long, visible_alias = "size")]
+    /// Tamaño del servicio: xs (256 MB), s (512 MB) o m (1024 MB). Por defecto xs; en un servicio adicional,
+    /// el del primero. Antes de crear dice si sale incluido en el plan, si usa un extra ya pagado o qué extra
+    /// hace falta (con su precio); en ese caso no crea nada y sale con 6: el extra se compra en el panel.
+    /// También acepta los MB (--size 512).
+    #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_service_size)]
+    pub size: Option<u32>,
+    /// Memoria en MB (256, 512 o 1024). Igual que --size, que es la forma recomendada; los dos a la vez
+    /// tienen que coincidir.
+    #[arg(long)]
     pub memory: Option<u32>,
     /// Ruta del healthcheck (p. ej. /health).
     #[arg(long)]
@@ -622,8 +628,12 @@ pub struct ServiceUpdate {
     /// Puerto del contenedor.
     #[arg(long)]
     pub port: Option<u16>,
-    /// Memoria en MB (256, 512 o 1024, lo que deje el plan). Alias: --size.
-    #[arg(long, visible_alias = "size")]
+    /// Tamaño: xs (256 MB), s (512 MB) o m (1024 MB), lo que deje el plan (o los MB). Un servicio ligado a
+    /// un extra pagado tiene el tamaño del extra: Core lo rechaza con deploy.addon_size_fixed.
+    #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_service_size)]
+    pub size: Option<u32>,
+    /// Memoria en MB (256, 512 o 1024). Igual que --size; los dos a la vez tienen que coincidir.
+    #[arg(long)]
     pub memory: Option<u32>,
     /// Ruta del healthcheck; "" lo quita.
     #[arg(long)]
@@ -658,10 +668,10 @@ pub enum ServiceCommand {
     },
     /// Crea el servicio de deploy de una app, como el panel: subdominio con el sufijo de la organización,
     /// imagen con el nombre del repo, y el workflow con el secreto del registry instalados en el repo.
-    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n  fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
+    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --size s --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n  fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag\n\nPor defecto: puerto 3000, tamaño xs (256 MB), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
     Create(Box<ServiceCreate>),
     /// Cambia ajustes (nombre, rama, trigger, puerto, memoria, healthcheck, build).
-    #[command(after_help = "Ejemplos:\n  fdt service update tienda-web --memory 512\n  fdt service update tienda-web-prod --trigger tag   # solo despliega versiones (fdt deploy <versión>)")]
+    #[command(after_help = "Ejemplos:\n  fdt service update tienda-web --size s\n  fdt service update tienda-web-prod --trigger tag   # solo despliega versiones (fdt deploy <versión>)")]
     Update(ServiceUpdate),
     /// Mueve el servicio a otro environment de su proyecto. No cambia su URL, variables ni deploys.
     #[command(after_help = "Ejemplos:\n  fdt service move tienda-web-dev --to dev\n  fdt service move -s tienda-web --to staging --dry-run")]

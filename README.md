@@ -103,16 +103,29 @@ fdt service diagnose tienda-web      # si algo no levanta
   rechaza antes de llamar un subdominio con caracteres fuera de `a-z 0-9 -`
   o con guion en un extremo; `www`, `api`, `admin`, `app`, `db`… son de
   Foundathyon, pero con el sufijo (`api-acme`) ya no chocan.
-- **Por defecto**: `--port 3000`, `--memory 256` (alias `--size`; el máximo
-  por servicio en Free y Starter), la rama por defecto del repo y
+- **Por defecto**: `--port 3000`, `--size xs` (256 MB), la rama por defecto del repo y
   `--workflow-mode commit` (como el panel: Core hace commit directo del
   workflow en la rama y guarda el secreto `FOUNDATHYON_REGISTRY_TOKEN`). Ese
   push **lanza el primer build**, así que sube el Dockerfile antes, y luego
   haz `git pull` porque tu copia local queda atrás. `--workflow-mode
   pull_request` abre un PR con el workflow (el primer build llega al
-  fusionarlo) y `manual` no toca GitHub (luego `fdt service install-workflow`). La memoria se comprueba contra los
-  tamaños del plan (`service_memory_mb_options`) antes de enviar: si no
-  cabe, sale con 6 y `quota.deploy.service_memory`.
+  fusionarlo) y `manual` no toca GitHub (luego `fdt service install-workflow`).
+- **Tamaño** (`--size xs|s|m`: 256, 512 o 1024 MB; también acepta los MB, y
+  `--memory <MB>` sigue valiendo, pero si pasas los dos tienen que coincidir o
+  sale con 2). Antes de enviar nada, `fdt` dice en una línea qué hará Core con
+  ese tamaño, con `addons` de `GET …/deploy/limits` y los precios del
+  catálogo (`GET …/addons/catalog`): «incluido en tu plan», «usa un extra ya
+  pagado (svc_s, 1 libre)» o «no hay cupo: necesitas un extra S (svc_s,
+  $24/año)». En el último caso **no crea nada** y sale con 6
+  (`quota.deploy.services`): `fdt` no compra extras; se compran en el panel
+  (Plan y facturación, lo hace el owner). En Free los extras se pagan por año
+  por adelantado; en Starter y Pro, por mes con el plan. Con `--json` el
+  servicio creado (o el `--dry-run`) trae `size`
+  (`{kind, size, code, memory_mb, status, price, message, free_units}`;
+  `status`: `included`, `prepaid`, `needs_addon` o `not_sold`) y el error, en
+  `details.size`. Con un Core sin extras, la memoria se comprueba como antes
+  contra `service_memory_mb_options`: si no cabe, 6 y
+  `quota.deploy.service_memory`.
 - **`--no-auto-deploy`**: el workflow no corre en cada push a la rama; solo
   despliega `fdt deploy`.
 - Después, el servicio se nombra por su nombre (el de la app, es decir el del
@@ -296,7 +309,7 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
 | `fdt link` · `unlink` | Ata la carpeta a org/proyecto/environment/servicio en `.fdt.toml` |
 | `fdt context` · `status` · `doctor` | Contexto local, resumen con servicios y bases, diagnóstico de la instalación |
 | `fdt org list\|show\|usage\|members` | Organizaciones, detalle, consumo frente al plan, miembros |
-| `fdt addons list` | Servicios extra (add-ons de pago): cupo del plan frente a las unidades extra y, de cada unidad, tamaño, estado (`active`, `canceling` con su fecha de fin, sin pagar) y el servicio o base que la ocupa. Lee `deploy_addons` de `GET …/usage` (Core 1.94.0); con un Core anterior lo dice. `--json` añade `units` (lista plana) y `reported`. `fdt org usage` suma «Servicios del plan», «Servicios extra», «Bases del plan» y «Bases extra» |
+| `fdt addons list` | Servicios extra (add-ons de pago): cupo del plan frente a las unidades extra y, de cada unidad, tamaño, estado (`active`, `canceling` con su fecha de fin, sin pagar) y el servicio o base que la ocupa. Lee `deploy_addons` de `GET …/usage` (Core 1.94.0); con un Core anterior lo dice. Debajo, cada tamaño de servicio y de base (`--size`) con lo que costaría uno nuevo ahora: incluido, un extra ya pagado libre o el extra que haría falta con su precio. `--json` añade `units` (lista plana), `sizes` y `reported`. `fdt org usage` suma «Servicios del plan», «Servicios extra», «Bases del plan» y «Bases extra» |
 | `fdt project list\|show\|create\|rename\|delete` | Proyectos (`rename` cambia nombre y/o `--description`) |
 | `fdt environment list\|create\|rename\|set-default\|delete` | Environments de un proyecto (`-p` o el de `.fdt.toml`); `delete` exige `--confirm <nombre>` y acepta `--new-default <env>` |
 | `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502), con su `trigger` y `current_version`. `create --name --environment` crea otro servicio de una app que ya tiene; `create\|update --trigger branch\|tag`. `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
@@ -317,7 +330,7 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
 | `fdt domains list\|show` | Dominios propios con su estado, motivo (`last_error`), rutas y los registros DNS que hay que crear; el cupo del plan (`used`/`limit`) |
 | `fdt domains add <dominio>` | Alta con rutas por path (`--route /=web --route /api=api --strip-prefix /api`, o `-s <servicio>` para todo); comprueba el cupo antes de enviar (exit 6) |
 | `fdt domains routes set` · `verify [--wait]` · `remove --confirm` | Reemplazar las rutas, «Comprobar ahora» (con `--wait` hasta `active`, `failed` con el motivo o `--timeout` con los registros que faltan) y quitar el dominio |
-| `fdt db list\|show\|create\|delete` | Bases Postgres y MongoDB (`--engine` se comprueba contra los motores que ofrece la organización; `--backups-every 1d --backup-copies 7` los programa desde el principio) |
+| `fdt db list\|show\|create\|delete` | Bases Postgres y MongoDB (`--engine` se comprueba contra los motores que ofrece la organización; `--backups-every 1d --backup-copies 7` los programa desde el principio; `--size xs\|s\|m\|l` elige el tamaño: la base del plan mientras quepa, cualquier otro tamaño o sin cupo un extra de ese código (`addon_code`), con la misma línea previa «incluido», «extra ya pagado» o «necesitas un extra» y el mismo exit 6 sin crear nada que `service create`) |
 | `fdt db url --reveal` · `credentials [--reveal]` | Contraseña y cadenas: solo con `--reveal` (`url` sin él sale con 2) |
 | `fdt db set-credentials` | Cambia usuario/contraseña de Postgres o MongoDB (`--password-stdin\|--password-from-env`, `--confirm`) |
 | `fdt db link\|rename\|connect` | Poner en un proyecto una base que no tiene ninguno (una base pertenece a un solo proyecto y no sale de él: muévela de environment o bórrala); cambiar su nombre (`rename <base> <nombre>`); abrir `psql`/`mongosh` |
@@ -338,7 +351,8 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
   ```json
   {"ok": false, "error": {"kind": "quota", "exit_code": 6, "scope": "quota.deploy.services",
     "status": 403, "message": "Deploy service limit reached",
-    "hint": "fdt org usage (y sube de plan en el panel)", "details": {"meta": {"limit": 1, "used": 1}}}}
+    "hint": "compra un extra S (svc_s) en el panel (Plan y facturación → extras; lo hace el owner) o sube de plan · fdt addons list muestra los tamaños, los extras libres y los precios",
+    "details": {"meta": {"limit": 1, "used": 1, "suggested_addon_code": "svc_s"}}}}
   ```
 
   `scope` es el `error.scope` de la API cuando lo trae. Los errores que
@@ -361,7 +375,7 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
 | 3 | Sin sesión o el login no se completó | `unauthenticated`, `login_failed` |
 | 4 | Sin permiso | `forbidden` |
 | 5 | No existe | `not_found` |
-| 6 | Cuota del plan (`error.scope` empieza por `quota.`) | `quota` |
+| 6 | Cuota del plan (`error.scope` empieza por `quota.`), también cuando `--size` necesita un extra que no está pagado | `quota` |
 | 7 | El deploy falló (`--wait`) | `deploy_failed` |
 | 8 | Se acabó el `--timeout` de `--wait` (sigue en curso) | `timeout` |
 
@@ -458,10 +472,11 @@ el mismo `name:` en su `SKILL.md`; esas las salta con un aviso (y en
 
 ## Lo que todavía no hay
 
-Comprar, cancelar, cambiar de tamaño y ver los precios de los extras de pago
-(`fdt addons buy|cancel|resize|catalog`) tampoco están: esas operaciones son de
-payments, que pide la clave del servidor y la sesión del owner, y el gateway
-público no lo expone a los tokens `fdt_`. Se hacen en el panel (Facturación).
+Comprar, cancelar y cambiar de tamaño los extras de pago
+(`fdt addons buy|cancel|resize`) tampoco están: esas operaciones son de
+payments, que pide la sesión del owner, y el gateway público no lo expone a
+los tokens `fdt_`. Se hacen en el panel (Plan y facturación). Los precios sí
+se leen (`fdt addons list` y la línea de `--size` al crear).
 
 Core aún no tiene rutas para: logs en vivo (`logs -f`; el gateway tampoco
 deja pasar streaming), descargar un backup o restaurarlo en otra base, activar

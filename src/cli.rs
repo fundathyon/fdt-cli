@@ -17,10 +17,10 @@ use std::path::PathBuf;
     after_help = "Árbol de comandos:\n\
 \x20\x20sesión     login [--token|--with-token] [--no-browser] · logout · whoami · token create|list|revoke\n\
 \x20\x20contexto   use <org> · link [-p] [-s] [--environment] · unlink · context · status [-p] · doctor\n\
-\x20\x20org        list · show · usage · members\n\
+\x20\x20org        list · show · usage · members · (fdt addons list: extras de pago y tamaños)\n\
 \x20\x20project    list · show · create [--if-not-exists] · rename · delete --confirm\n\
 \x20\x20environment list [-p] · create [--if-not-exists] · rename · set-default · delete --confirm [--new-default]\n\
-\x20\x20service    list [-p] · show · create [--repo|--app] [--name --environment] [--trigger] [--if-not-exists] · update [--trigger] · move --to\n\
+\x20\x20service    list [-p] · show · create [--repo|--app] [--size] [--name --environment] [--trigger] [--if-not-exists] · update [--trigger] · move --to\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20delete --confirm · setup · diagnose · install-workflow · rotate-registry-token --confirm\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20restart · pause --confirm · resume [--wait]\n\
 \x20\x20deploys    deploy [--rebuild] [--wait --timeout] · redeploy [--wait] · rollback --tag|--digest|--to [--wait]\n\
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 \x20\x20versiones  create-version <versión> [--ref --remote --wait] · versions [--app -q -n] · deploy <versión> [-s|--app -p --environment] [--wait]\n\
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
 \x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
-\x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
+\x20\x20db         list · show · create [--engine --size --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · rename · link · move --to · connect · trash · undelete\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20backups list · create [--wait] · restore --confirm [--wait] · delete --confirm · policy\n\
 \x20\x20otros      api <MÉTODO> <ruta> · completions <shell> · skills [list|add|remove|update] · update [--check]\n\
@@ -333,7 +333,7 @@ pub enum Command {
         command: DomainsCommand,
     },
     /// Servicios extra (add-ons de pago): los que tiene la organización y qué recurso ocupa cada unidad.
-    #[command(after_help = "Leer vale con cualquier token. Comprar, cancelar, cambiar de tamaño y ver los precios de los extras\nse hace por ahora en el panel (Facturación): payments pide la sesión del owner y el gateway público\nno lo expone a los tokens del CLI.\n\nEjemplos:\n  fdt addons list\n  fdt addons list --json | jq '.units[] | select(.held_by == null)'   # unidades libres")]
+    #[command(after_help = "Leer vale con cualquier token. Debajo de las unidades, cada tamaño (--size de service create y\ndb create) con lo que costaría uno nuevo ahora: incluido, un extra ya pagado libre o el extra que\nharía falta con su precio. Comprar, cancelar y cambiar de tamaño los extras se hace en el panel\n(Plan y facturación): payments pide la sesión del owner y el gateway público no lo expone a los\ntokens del CLI.\n\nEjemplos:\n  fdt addons list\n  fdt addons list --json | jq '.units[] | select(.held_by == null)'   # unidades libres\n  fdt addons list --json | jq '.sizes[] | {code, status, price: .price.text}'")]
     Addons {
         #[command(subcommand)]
         command: AddonsCommand,
@@ -1063,7 +1063,7 @@ pub enum BackupsCommand {
 
 #[derive(Subcommand)]
 pub enum AddonsCommand {
-    /// Extras de pago de la organización: cupo del plan frente a las unidades extra, y el recurso que ocupa cada una.
+    /// Extras de pago de la organización: cupo del plan frente a las unidades extra, el recurso que ocupa cada una y qué costaría ahora cada tamaño (--size).
     List,
 }
 

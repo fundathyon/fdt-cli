@@ -3,7 +3,7 @@ name: fdt-deploy
 description: Lleva un repo de GitHub a producción en Foundathyon de punta a punta con `fdt`: Dockerfile, proyecto, servicio, workflow de GitHub Actions, variables y secretos, `fdt deploy --wait` y verificación. Actívala cuando la persona diga "despliega esta app", "súbela a Foundathyon", "crea el servicio", "pon esto en producción" o quiera el primer deploy de un repo, o pida otro servicio de la misma app en otro environment (dev, staging) o con otra rama, o publicar y desplegar versiones (tags de git: "saca la v1.4.0", "despliega la 1.4.0 en producción", `fdt create-version`, `fdt deploy <versión>`). Para redeploys de un servicio ya vivo basta fdt-basics.
 argument-hint: "[dockerize]"
 metadata:
-  version: "0.10.1"
+  version: "0.11.0"
   owner: fundathyon
 ---
 
@@ -110,7 +110,7 @@ de `fdt`.
    Cierra con:
    - Los flags para `fdt service create`: siempre `--port` y `--health-path`;
      `--dockerfile`/`--build-context` solo si no son `./Dockerfile` y `.`;
-     `--memory` solo si no basta con 256.
+     `--size s|m` solo si no basta con `xs` (256 MB).
    - El orden: el Dockerfile tiene que estar en la rama (commit y push) antes
      de crear el servicio, porque el workflow lanza el primer build con ese push.
    - Una pregunta con los archivos exactos que tocarías: ¿escribo/arreglo el
@@ -186,10 +186,22 @@ fdt link --project tienda -s tienda-web      # .fdt.toml; lo demás ya no necesi
   otro con `--name`.
 - Subdominio: `a-z0-9-`, sin guion en los extremos (exit 2 `deploy.subdomain_invalid`
   antes de llamar a la API). Nombres como `api` o `admin` son de Foundathyon, pero el argumento es solo un prefijo y el resultado lleva el sufijo de la organización (`api-acme`), así que no chocan.
-- Por defecto: `--port 3000`, `--memory 256` (alias `--size`; 256 es el máximo
-  de Free y Starter), la rama por defecto del repo. Si `--memory` no cabe en el
-  plan sale con 6 `quota.deploy.service_memory` sin enviar nada. El puerto
-  debe ser el que escucha el contenedor.
+- Por defecto: `--port 3000`, `--size xs` (256 MB), la rama por defecto del
+  repo. El puerto debe ser el que escucha el contenedor.
+- Tamaño: `--size xs|s|m` (256, 512 o 1024 MB; también acepta los MB, y
+  `--memory` vale igual, pero si van los dos tienen que coincidir o sale con
+  2). Antes de crear, `fdt` escribe en stderr una línea con el coste de ese
+  tamaño: «incluido en tu plan», «usa un extra ya pagado (svc_s, 1 libre)» o
+  «no hay cupo: necesitas un extra S (svc_s, $24/año)». Solo en el último caso
+  no crea nada y sale con 6 `quota.deploy.services`
+  (`details.size.status: needs_addon`, `details.suggested_addon_code`). No
+  compres nada ni lo intentes con `fdt api`: dile a la persona el tamaño y el
+  precio de la línea, que el extra se compra en el panel (Plan y facturación,
+  solo el owner) o que puede subir de plan o elegir otro tamaño, y para. Si
+  compra el extra, repite el mismo comando. `fdt addons list` muestra todos los
+  tamaños con su coste ahora. `fdt service update --size` usa los mismos
+  nombres; un servicio que ya ocupa un extra tiene el tamaño del extra y Core
+  responde `deploy.addon_size_fixed`: cambiarlo es del panel.
 - `--workflow-mode`: `commit` (por defecto, como el panel: Core hace commit del
   workflow en la rama y guarda el secreto del registry; **ese push dispara el
   primer build**), `pull_request` (abre un PR; el build llega al fusionarlo) o
@@ -211,7 +223,7 @@ fdt link --project tienda -s tienda-web      # .fdt.toml; lo demás ya no necesi
   elijas tú, pregunta o pasa `--environment`/`--name`. Otro servicio de la
   app: sección "Más servicios de la misma app".
 - Estado inicial: `awaiting_first_deploy`.
-- exit 6 `quota.deploy.services|service_memory|memory`: para e informa (ver `fdt-basics`).
+- exit 6 `quota.deploy.services|service_memory|memory`: para e informa (ver `fdt-basics`); falta de cupo para el `--size` pedido = extra o subir de plan, ver "Por defecto" arriba.
 
 ## 3. Dockerfile y workflow
 
@@ -336,7 +348,7 @@ fdt deploy <slug> --wait --timeout 15m --json
   varios, exit 2: pasa `-p`). Sin `-p` y con la app en ningún proyecto,
   `fdt` pide `--project`.
 - Hereda del primer servicio el Dockerfile, el build context, la imagen, el
-  secreto del registry y el `workflow_mode`; `--port` y `--memory`, si no los
+  secreto del registry y el `workflow_mode`; `--port` y `--size`, si no los
   pasas, también. `--branch` (por defecto la del repo), `--health-path` (no
   se hereda: sin él no hay healthcheck), `--no-auto-deploy` y el subdominio
   (argumento; sin él sale del nombre, `<nombre>-<sufijo>`, o 8 letras al azar

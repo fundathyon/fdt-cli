@@ -1,6 +1,7 @@
 //! The commands. Each one resolves names to ids, calls Core and prints the
 //! API's `data` as JSON, or a table when a person is reading.
 
+pub mod addons;
 pub mod backups;
 pub mod db;
 pub mod deploy;

@@ -3609,6 +3609,89 @@ async fn org_usage_adds_the_deploy_queue_and_image_retention_when_core_has_them(
     assert_eq!(run.json()["deploy_limits"], json!({"queued_deploys": 1, "image_retention": 3}));
 }
 
+fn addons_usage() -> Value {
+    json!({"plan_slug": "starter", "deploy": {"services": {"limit_key": "max_deploy_services", "used": 3, "limit": 4}},
+        "deploy_addons": {
+            "covered": true,
+            "plan": {"services": {"limit_key": "max_deploy_services", "used": 2, "limit": 3},
+                "databases": {"limit_key": "max_deploy_databases", "used": 0, "limit": 1}},
+            "services": {"total": 2, "used": 1, "free": 1, "unpaid": 0, "by_size": [{
+                "code": "svc_s", "memory_mb": 512, "cpu_millis": 500, "storage_mb": 0,
+                "total": 2, "used": 1, "free": 1, "unpaid": 0,
+                "units": [
+                    {"id": "adu_a", "status": "active", "purchased_at": "2026-12-01T10:00:00Z", "ends_at": null, "usable": true,
+                     "held_by": {"kind": "service", "id": SVC, "name": "api"}},
+                    {"id": "adu_b", "status": "canceling", "purchased_at": "2026-12-02T10:00:00Z", "ends_at": "2027-12-01T10:00:00Z", "usable": true,
+                     "held_by": null}]}]},
+            "databases": {"total": 0, "used": 0, "free": 0, "unpaid": 0, "by_size": []}}})
+}
+
+#[tokio::test]
+async fn addons_list_shows_the_units_and_what_holds_each() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(addons_usage()))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["addons", "list"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = run.json();
+    assert_eq!(out["reported"], true);
+    assert_eq!(out["covered"], true);
+    assert_eq!(out["plan"]["services"]["limit"], 3);
+    let units = out["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0]["id"], "adu_a");
+    assert_eq!(units[0]["code"], "svc_s");
+    assert_eq!(units[0]["held_by"]["name"], "api");
+    assert_eq!(units[1]["status"], "canceling");
+    assert_eq!(units[1]["ends_at"], "2027-12-01T10:00:00Z");
+    assert!(units[1]["held_by"].is_null());
+    // Only reads: nothing but GETs reaches Core.
+    let requests = env.server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn addons_list_says_when_core_does_not_report_extras() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(json!({"plan_slug": "free", "deploy": {}})))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["addons", "list"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json(), json!({"reported": false, "units": []}));
+}
+
+#[tokio::test]
+async fn addons_list_maps_token_errors_to_exit_4() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(err(403, "cli.token_scope"))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["addons", "list"]).await;
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    assert_eq!(run.error()["scope"], "cli.token_scope");
+}
+
+#[tokio::test]
+async fn org_usage_json_keeps_deploy_addons_as_core_sent_them() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(addons_usage()))
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["org", "usage"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["deploy_addons"]["services"]["total"], 2);
+}
+
 #[tokio::test]
 async fn protection_tags_are_never_versions() {
     let env = with_tag_service(Env::new().await).await;

@@ -62,6 +62,10 @@ fn limit_rows(prefix: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
         }
         Value::Object(map) => {
             for (k, v) in map {
+                // The plan/extras split has its own rows (see `addon_rows`).
+                if k == "deploy_addons" {
+                    continue;
+                }
                 let name = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
                 limit_rows(&name, v, rows);
             }
@@ -76,6 +80,37 @@ fn label(key: &str) -> String {
         "deploy.concurrent_deploys" => "Deploys simultáneos".to_owned(),
         _ => key.to_owned(),
     }
+}
+
+/// Plan alone against paid extras (`deploy_addons`, Core 1.92.0): the plan's own
+/// cupo with what the included resources use, and the extra units in use out
+/// of those bought. Nothing when Core does not report add-ons.
+fn addon_rows(addons: &Value) -> Vec<Vec<String>> {
+    if !addons.is_object() {
+        return Vec::new();
+    }
+    let plan_row = |label: &str, item: &Value| {
+        let limit = match item["limit"].as_i64() {
+            Some(-1) => "sin límite".to_owned(),
+            _ => s(item, "limit"),
+        };
+        vec![label.to_owned(), s(item, "used"), limit]
+    };
+    let mut rows = vec![
+        plan_row("Servicios del plan", &addons["plan"]["services"]),
+        plan_row("Bases del plan", &addons["plan"]["databases"]),
+    ];
+    for (key, label) in [("services", "Servicios extra"), ("databases", "Bases extra")] {
+        let kind = &addons[key];
+        let total = kind["total"].as_i64().unwrap_or(0);
+        if total == 0 {
+            continue;
+        }
+        let unpaid = kind["unpaid"].as_i64().unwrap_or(0);
+        let limit = if unpaid > 0 { format!("{total} ({unpaid} sin pagar)") } else { total.to_string() };
+        rows.push(vec![label.to_owned(), s(kind, "used"), limit]);
+    }
+    rows
 }
 
 /// The rows of `fdt org usage`: every `{used, limit}` of the usage and, from
@@ -94,6 +129,7 @@ pub fn usage_rows(data: &Value, limits: &Value) -> Vec<Vec<String>> {
         }
         row[0] = label(&row[0]);
     }
+    rows.extend(addon_rows(&data["deploy_addons"]));
     if let Some(n) = limits["image_retention"].as_i64() {
         let limit = if n < 0 { "todas".to_owned() } else { n.to_string() };
         rows.push(vec!["Imágenes por repositorio".to_owned(), "-".to_owned(), limit]);
@@ -163,6 +199,22 @@ mod tests {
         let unlimited = usage_rows(&usage(), &json!({"queued_deploys": 0, "image_retention": -1}));
         assert!(unlimited.contains(&vec!["Deploys simultáneos".into(), "2".into(), "2".into()]), "{unlimited:?}");
         assert!(unlimited.contains(&vec!["Imágenes por repositorio".into(), "-".into(), "todas".into()]), "{unlimited:?}");
+    }
+
+    #[test]
+    fn usage_splits_plan_and_paid_extras_when_core_reports_them() {
+        let mut data = usage();
+        data["deploy_addons"] = json!({
+            "covered": true,
+            "plan": {"services": {"used": 1, "limit": 1}, "databases": {"used": 0, "limit": -1}},
+            "services": {"total": 3, "used": 2, "free": 0, "unpaid": 1, "by_size": []},
+            "databases": {"total": 0, "used": 0, "free": 0, "unpaid": 0, "by_size": []},
+        });
+        let rows = usage_rows(&data, &serde_json::Value::Null);
+        assert!(rows.contains(&vec!["Servicios del plan".into(), "1".into(), "1".into()]), "{rows:?}");
+        assert!(rows.contains(&vec!["Bases del plan".into(), "0".into(), "sin límite".into()]), "{rows:?}");
+        assert!(rows.contains(&vec!["Servicios extra".into(), "2".into(), "3 (1 sin pagar)".into()]), "{rows:?}");
+        assert!(!rows.iter().any(|r| r[0] == "Bases extra" || r[0].starts_with("deploy_addons")), "{rows:?}");
     }
 
     #[test]

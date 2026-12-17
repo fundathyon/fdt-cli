@@ -2,7 +2,7 @@
 name: fdt-org
 description: La organización de Foundathyon con `fdt`: plan, consumo y cuotas (`fdt org usage`), miembros, y tokens para agentes y CI (`fdt token`). Actívala cuando la persona pregunte cuánto lleva usado, qué incluye su plan, por qué algo falla con `quota.*` o exit 6, quién está en la organización, o pida un token para GitHub Actions, otro agente o un script.
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
   owner: fundathyon
 ---
 
@@ -41,6 +41,28 @@ deploy que se queda en cola»). Si Core lo publica, `fdt org usage` añade
 (imágenes que se conservan por repositorio; `-1` todas; las desplegadas no se
 borran nunca). En la tabla salen como «Deploys simultáneos» e «Imágenes por
 repositorio»; con un Core anterior no aparecen.
+
+### Servicios extra (add-ons de pago)
+
+```sh
+fdt addons list --json   # cupo del plan, unidades extra y el recurso que ocupa cada una
+```
+
+Los extras suman al cupo del plan (servicios y bases). `fdt addons list`
+y `fdt org usage` los separan: `deploy_addons.plan` es el cupo del plan solo, y
+`services` / `databases` traen las unidades extra (`total`, `used`, `free`,
+`unpaid`) por tamaño (`svc_xs|s|m`, `db_xs|s|m|l`). Cada unidad (`adu_…`) tiene
+`status` (`active`, o `canceling` con `ends_at`), `usable` (`false` si no está
+pagada) y `held_by` (el servicio o base que la ocupa; `null` si está libre).
+`covered: false` quiere decir que un cobro falló y los extras ya no suman.
+Con un Core anterior a 1.92.0 `fdt addons list` sale con `reported: false`.
+
+`fdt` solo **lee** los extras. Comprar, cancelar, cambiar de tamaño y ver los
+precios se hace en el panel (Facturación, solo el owner): no ofrezcas ni
+intentes comprarlos con `fdt api`, que no llega a payments. Si un
+`quota.deploy.services` o `quota.deploy.databases` trae `suggested_addon_code`
+en `error.details.meta`, díselo a la persona: es el extra que resolvería el
+límite.
 
 Las cuotas son de la organización: los servicios y bases de todos los
 environments de todos los proyectos (`production`, `dev`…) suman en el mismo

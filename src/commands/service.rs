@@ -234,9 +234,12 @@ fn check_memory(memory: u32, options: &[u64]) -> Result<()> {
     let list = options.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
     let mut f = Failure::new(
         Kind::Quota,
-        format!("El plan de la organización no permite {memory} MB por servicio: elige {list} (--memory)."),
+        format!("El plan de la organización no permite {memory} MB por servicio: elige {list} (--size o --memory)."),
     )
-    .hint(format!("--memory {} · fdt org usage (y sube de plan en el panel)", options[0]))
+    .hint(format!(
+        "--size {} · o compra un extra de ese tamaño en el panel (Plan y facturación) o sube de plan; fdt addons list",
+        crate::sizes::service_code(options[0] as u32).map_or_else(|| options[0].to_string(), |c| crate::sizes::letter(c).to_lowercase())
+    ))
     .details(json!({"memory_mb": memory, "service_memory_mb_options": options}));
     f.scope = Some("quota.deploy.service_memory".into());
     Err(f.into())

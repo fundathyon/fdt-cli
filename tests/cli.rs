@@ -342,7 +342,8 @@ async fn plan_quota_exits_6_with_the_fix() {
     let e = run.error();
     assert_eq!(e["kind"], "quota");
     assert_eq!(e["scope"], "quota.deploy.services");
-    assert!(e["hint"].as_str().unwrap().contains("fdt org usage"));
+    let hint = e["hint"].as_str().unwrap();
+    assert!(hint.contains("compra un extra") && hint.contains("sube de plan"), "{hint}");
     assert_eq!(e["details"]["meta"]["limit"], 1);
     let req = env.server.received_requests().await.unwrap().into_iter().find(|r| r.method.as_str() == "POST").unwrap();
     let body: Value = serde_json::from_slice(&req.body).unwrap();

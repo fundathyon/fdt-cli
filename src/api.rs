@@ -279,6 +279,9 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
             "un servicio con trigger tag no despliega builds de la rama: --first-deploy image:<versión> o none (y luego fdt deploy <versión>)"
         }
         "deploy.service_deleting" => "el servicio se está borrando: fdt service list",
+        "deploy.addon_size_fixed" => {
+            "el servicio usa un extra de pago y su tamaño es el del extra: cámbialo de tamaño en el panel (Plan y facturación → extras); fdt addons list"
+        }
         "deploy.registry_unavailable" => "el registry de imágenes no respondió: reintenta en unos minutos",
         "deploy.registry_slug_missing" | "deploy.registry_not_configured" => {
             "configura el registry de la organización en el panel"
@@ -477,7 +480,7 @@ mod tests {
         assert_eq!(not_found.kind, Kind::NotFound);
         let hint = not_found.hint.unwrap();
         assert!(hint.contains("fdt versions") && hint.contains("fdt create-version"), "{hint}");
-        for scope in ["deploy.invalid_version", "deploy.invalid_trigger", "deploy.invalid_first_deploy", "deploy.service_deleting", "deploy.registry_unavailable", "deploy.registry_not_configured", "deploy.app_not_configured"] {
+        for scope in ["deploy.invalid_version", "deploy.invalid_trigger", "deploy.invalid_first_deploy", "deploy.service_deleting", "deploy.registry_unavailable", "deploy.registry_not_configured", "deploy.app_not_configured", "deploy.addon_size_fixed"] {
             assert!(hint_for_scope(scope).is_some(), "{scope}");
         }
     }

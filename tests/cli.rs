@@ -3932,3 +3932,34 @@ async fn db_create_with_a_core_without_extras_keeps_the_plan_size_only() {
     let bigger = env.run(&["db", "create", "cache", "--size", "l", "--dry-run"]).await;
     assert_eq!(bigger.code, 2, "{}", bigger.stderr);
 }
+
+#[tokio::test]
+async fn addons_list_shows_each_size_and_what_it_would_cost_now() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(addons_usage()))
+        .mount(&env.server)
+        .await;
+    mount_sizes(&env, size_limits(1, 0)).await;
+    let run = env.run(&["addons", "list"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let sizes = run.json()["sizes"].as_array().unwrap().clone();
+    let status = |code: &str| sizes.iter().find(|s| s["code"] == code).unwrap()["status"].as_str().unwrap().to_owned();
+    assert_eq!(sizes.len(), 7);
+    assert_eq!(status("svc_xs"), "needs_addon");
+    assert_eq!(status("svc_s"), "prepaid");
+    assert_eq!(status("db_xs"), "included");
+    assert_eq!(status("db_l"), "needs_addon");
+    assert_eq!(sizes.iter().find(|s| s["code"] == "db_l").unwrap()["price"]["text"], "$96/año");
+    // Without Core's split there is nothing to say about sizes.
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/usage")))
+        .respond_with(ok(addons_usage()))
+        .mount(&env.server)
+        .await;
+    let old = env.run(&["addons", "list"]).await;
+    assert_eq!(old.code, 0, "{}", old.stderr);
+    assert_eq!(old.json()["sizes"], json!([]));
+}

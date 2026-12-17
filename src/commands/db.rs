@@ -6,11 +6,11 @@
 use super::databases_path;
 use crate::api::{Api, enc};
 use crate::config::OrgRef;
-use crate::context::{Ctx, dry_run};
+use crate::context::{Ctx, dry_run, dry_run_with};
 use crate::environments::{self as envs, Scope};
 use crate::failure::{Failure, Kind, fail};
 use crate::output::{fields, s, when};
-use crate::{resolve, secrets, ui};
+use crate::{resolve, secrets, sizes, ui};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -89,6 +89,8 @@ pub struct CreateArgs {
     pub engine: String,
     pub db_name: Option<String>,
     pub db_user: Option<String>,
+    /// `--size`: a database add-on code (`db_s`).
+    pub size: Option<String>,
     pub project: Option<String>,
     pub if_not_exists: bool,
     /// Scheduled backups from the start: how often and how many copies.
@@ -142,8 +144,19 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
         }
         data = Some(existing.clone());
     }
+    let mut estimate = None;
     if data.is_none() {
         check_engine(&a.engine, &view)?;
+        estimate = database_estimate(&api, &org.id, &view["limits"], a.size.as_deref()).await;
+        if let Some(e) = &estimate {
+            // What Core will do with this size, before sending anything. fdt never buys an extra.
+            if e.status != sizes::Status::NoAddons {
+                ui::info(&e.line());
+            }
+            if let Some(f) = e.failure() {
+                return Err(f.into());
+            }
+        }
     }
     let mut data = match data {
         Some(d) => d,
@@ -168,8 +181,12 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
                 }
                 body["backups"] = backups;
             }
+            if let Some(code) = estimate.as_ref().and_then(|e| e.addon_code.as_ref()) {
+                body["addon_code"] = json!(code);
+            }
             if a.dry_run {
-                return dry_run(ctx, "db create", "POST", &databases_path(&org.id), Some(body));
+                let extra = json!({"size": estimate.as_ref().map(sizes::Estimate::json)});
+                return dry_run_with(ctx, "db create", "POST", &databases_path(&org.id), Some(body), extra);
             }
             let created = api
                 .post(&databases_path(&org.id), &body)
@@ -201,7 +218,28 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
         }
         ui::success(&format!("Base «{name}» lista."));
     }
+    if let Some(e) = &estimate {
+        data["size"] = e.json();
+    }
     ctx.out.print(&data, || detail(&data))
+}
+
+/// The estimate of a new database: from `limits` of the database list, or
+/// `GET …/deploy/limits` when the list has none; the catalog only when a
+/// price is needed.
+async fn database_estimate(api: &Api, org: &str, limits: &Value, size: Option<&str>) -> Option<sizes::Estimate> {
+    let read;
+    let limits = if limits.is_object() {
+        limits
+    } else {
+        read = sizes::read_limits(api, org).await;
+        &read
+    };
+    let estimate = sizes::database(limits, &sizes::Catalog::Unread, size)?;
+    if !estimate.needs_catalog() {
+        return Some(estimate);
+    }
+    sizes::database(limits, &sizes::read_catalog(api, org).await, size)
 }
 
 /// The engines the org can create (`engines` of `GET …/deploy/databases`,

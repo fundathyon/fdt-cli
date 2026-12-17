@@ -177,9 +177,28 @@ impl Api {
     }
 }
 
+/// The Deploy quotas a paid extra (a service or database add-on) also fixes.
+const ADDON_QUOTAS: [&str; 4] = ["quota.deploy.services", "quota.deploy.databases", "quota.deploy.memory", "quota.deploy.service_memory"];
+
+const ADDON_HINT: &str = "compra un extra en el panel (Plan y facturación → extras; lo hace el owner) o sube de plan · \
+     fdt addons list muestra los tamaños, los extras libres y los precios";
+
+/// The hint of a Deploy quota whose answer names the extra that makes room
+/// (`error.meta.suggested_addon_code`, Core 1.94.0).
+fn addon_hint(scope: Option<&str>, meta: &Value) -> Option<String> {
+    let code = meta["suggested_addon_code"].as_str()?;
+    scope.filter(|s| ADDON_QUOTAS.contains(s))?;
+    Some(format!(
+        "compra un extra {} ({code}) en el panel (Plan y facturación → extras; lo hace el owner) o sube de plan · \
+         fdt addons list muestra los tamaños, los extras libres y los precios",
+        crate::sizes::letter(code)
+    ))
+}
+
 /// The command that usually fixes an API error scope.
 pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
     Some(match scope {
+        s if ADDON_QUOTAS.contains(&s) => ADDON_HINT,
         s if s.starts_with("quota.") => "fdt org usage (y sube de plan en el panel)",
         "deploy.workflow_missing" => {
             "fdt service install-workflow <servicio> (--mode commit: commit directo y luego git pull; --mode pull_request: fusiona el pull request)"
@@ -260,6 +279,9 @@ pub fn hint_for_scope(scope: &str) -> Option<&'static str> {
             "un servicio con trigger tag no despliega builds de la rama: --first-deploy image:<versión> o none (y luego fdt deploy <versión>)"
         }
         "deploy.service_deleting" => "el servicio se está borrando: fdt service list",
+        "deploy.addon_size_fixed" => {
+            "el servicio usa un extra de pago y su tamaño es el del extra: cámbialo de tamaño en el panel (Plan y facturación → extras); fdt addons list"
+        }
         "deploy.registry_unavailable" => "el registry de imágenes no respondió: reintenta en unos minutos",
         "deploy.registry_slug_missing" | "deploy.registry_not_configured" => {
             "configura el registry de la organización en el panel"
@@ -335,6 +357,7 @@ pub fn api_error(status: u16, body: &Value) -> Failure {
         _ => Kind::Api,
     };
     let hint = sensitive_read_hint(scope.as_deref(), &message)
+        .or_else(|| addon_hint(scope.as_deref(), &error["meta"]))
         .or_else(|| scope.as_deref().and_then(hint_for_scope).map(str::to_owned))
         .or_else(|| match kind {
             Kind::Unauthenticated => Some("fdt login (o exporta FDT_TOKEN con un token fdt_…)".to_owned()),
@@ -396,8 +419,22 @@ mod tests {
         assert_eq!(err(403, "quota.deploy.services").kind, Kind::Quota);
         assert_eq!(err(404, "deploy.service_not_found").kind, Kind::NotFound);
         assert_eq!(err(409, "deploy.slug_taken").kind, Kind::Api);
-        assert_eq!(err(403, "quota.deploy.services").hint.unwrap(), "fdt org usage (y sube de plan en el panel)");
+        assert_eq!(err(403, "quota.accounts.users").hint.unwrap(), "fdt org usage (y sube de plan en el panel)");
         assert_eq!(err(401, "x").hint.unwrap(), "fdt login (o exporta FDT_TOKEN con un token fdt_…)");
+    }
+
+    #[test]
+    fn deploy_quotas_offer_an_extra_as_well_as_a_bigger_plan() {
+        for scope in ["quota.deploy.services", "quota.deploy.databases", "quota.deploy.memory", "quota.deploy.service_memory"] {
+            let hint = err(403, scope).hint.unwrap();
+            assert!(hint.contains("compra un extra") && hint.contains("sube de plan") && hint.contains("fdt addons list"), "{scope}: {hint}");
+        }
+        let body = json!({"success": false, "error": {"code": 403, "message": "m", "scope": "quota.deploy.services",
+            "meta": {"limit": 1, "used": 1, "suggested_addon_code": "svc_s"}}});
+        let f = api_error(403, &body);
+        assert_eq!(f.kind, Kind::Quota);
+        assert!(f.hint.as_deref().unwrap().contains("compra un extra S (svc_s)"), "{:?}", f.hint);
+        assert_eq!(f.details.unwrap()["meta"]["suggested_addon_code"], "svc_s");
     }
 
     #[test]
@@ -443,7 +480,7 @@ mod tests {
         assert_eq!(not_found.kind, Kind::NotFound);
         let hint = not_found.hint.unwrap();
         assert!(hint.contains("fdt versions") && hint.contains("fdt create-version"), "{hint}");
-        for scope in ["deploy.invalid_version", "deploy.invalid_trigger", "deploy.invalid_first_deploy", "deploy.service_deleting", "deploy.registry_unavailable", "deploy.registry_not_configured", "deploy.app_not_configured"] {
+        for scope in ["deploy.invalid_version", "deploy.invalid_trigger", "deploy.invalid_first_deploy", "deploy.service_deleting", "deploy.registry_unavailable", "deploy.registry_not_configured", "deploy.app_not_configured", "deploy.addon_size_fixed"] {
             assert!(hint_for_scope(scope).is_some(), "{scope}");
         }
     }

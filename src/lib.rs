@@ -15,6 +15,7 @@ pub mod git;
 pub mod output;
 pub mod resolve;
 pub mod secrets;
+pub mod sizes;
 pub mod skills;
 pub mod ui;
 pub mod update;

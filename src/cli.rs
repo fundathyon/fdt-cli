@@ -17,10 +17,10 @@ use std::path::PathBuf;
     after_help = "Árbol de comandos:\n\
 \x20\x20sesión     login [--token|--with-token] [--no-browser] · logout · whoami · token create|list|revoke\n\
 \x20\x20contexto   use <org> · link [-p] [-s] [--environment] · unlink · context · status [-p] · doctor\n\
-\x20\x20org        list · show · usage · members\n\
+\x20\x20org        list · show · usage · members · (fdt addons list: extras de pago y tamaños)\n\
 \x20\x20project    list · show · create [--if-not-exists] · rename · delete --confirm\n\
 \x20\x20environment list [-p] · create [--if-not-exists] · rename · set-default · delete --confirm [--new-default]\n\
-\x20\x20service    list [-p] · show · create [--repo|--app] [--name --environment] [--trigger] [--if-not-exists] · update [--trigger] · move --to\n\
+\x20\x20service    list [-p] · show · create [--repo|--app] [--size] [--name --environment] [--trigger] [--if-not-exists] · update [--trigger] · move --to\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20delete --confirm · setup · diagnose · install-workflow · rotate-registry-token --confirm\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20restart · pause --confirm · resume [--wait]\n\
 \x20\x20deploys    deploy [--rebuild] [--wait --timeout] · redeploy [--wait] · rollback --tag|--digest|--to [--wait]\n\
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 \x20\x20versiones  create-version <versión> [--ref --remote --wait] · versions [--app -q -n] · deploy <versión> [-s|--app -p --environment] [--wait]\n\
 \x20\x20env        list · set [--secret] [--stdin|--from-env|--from-file|--from-db] [--wait] · unset [--wait] · import <.env> [--wait] · pull\n\
 \x20\x20domains    list · show · add --route [--strip-prefix] · routes set · verify [--wait] · remove --confirm\n\
-\x20\x20db         list · show · create [--engine --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
+\x20\x20db         list · show · create [--engine --size --backups-every --wait] · delete --confirm · url --reveal · credentials [--reveal]\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20set-credentials --confirm · rename · link · move --to · connect · trash · undelete\n\
 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20backups list · create [--wait] · restore --confirm [--wait] · delete --confirm · policy\n\
 \x20\x20otros      api <MÉTODO> <ruta> · completions <shell> · skills [list|add|remove|update] · update [--check]\n\
@@ -333,7 +333,7 @@ pub enum Command {
         command: DomainsCommand,
     },
     /// Servicios extra (add-ons de pago): los que tiene la organización y qué recurso ocupa cada unidad.
-    #[command(after_help = "Leer vale con cualquier token. Comprar, cancelar, cambiar de tamaño y ver los precios de los extras\nse hace por ahora en el panel (Facturación): payments pide la sesión del owner y el gateway público\nno lo expone a los tokens del CLI.\n\nEjemplos:\n  fdt addons list\n  fdt addons list --json | jq '.units[] | select(.held_by == null)'   # unidades libres")]
+    #[command(after_help = "Leer vale con cualquier token. Debajo de las unidades, cada tamaño (--size de service create y\ndb create) con lo que costaría uno nuevo ahora: incluido, un extra ya pagado libre o el extra que\nharía falta con su precio. Comprar, cancelar y cambiar de tamaño los extras se hace en el panel\n(Plan y facturación): payments pide la sesión del owner y el gateway público no lo expone a los\ntokens del CLI.\n\nEjemplos:\n  fdt addons list\n  fdt addons list --json | jq '.units[] | select(.held_by == null)'   # unidades libres\n  fdt addons list --json | jq '.sizes[] | {code, status, price: .price.text}'")]
     Addons {
         #[command(subcommand)]
         command: AddonsCommand,
@@ -547,9 +547,15 @@ pub struct ServiceCreate {
     /// Puerto en el que escucha el contenedor (por defecto 3000; en un servicio adicional, el del primero).
     #[arg(long)]
     pub port: Option<u16>,
-    /// Memoria en MB: 256, 512 o 1024, lo que deje el plan (Free y Starter, 256). Por defecto 256; en un
-    /// servicio adicional, la del primero. Alias: --size.
-    #[arg(long, visible_alias = "size")]
+    /// Tamaño del servicio: xs (256 MB), s (512 MB) o m (1024 MB). Por defecto xs; en un servicio adicional,
+    /// el del primero. Antes de crear dice si sale incluido en el plan, si usa un extra ya pagado o qué extra
+    /// hace falta (con su precio); en ese caso no crea nada y sale con 6: el extra se compra en el panel.
+    /// También acepta los MB (--size 512).
+    #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_service_size)]
+    pub size: Option<u32>,
+    /// Memoria en MB (256, 512 o 1024). Igual que --size, que es la forma recomendada; los dos a la vez
+    /// tienen que coincidir.
+    #[arg(long)]
     pub memory: Option<u32>,
     /// Ruta del healthcheck (p. ej. /health).
     #[arg(long)]
@@ -622,8 +628,12 @@ pub struct ServiceUpdate {
     /// Puerto del contenedor.
     #[arg(long)]
     pub port: Option<u16>,
-    /// Memoria en MB (256, 512 o 1024, lo que deje el plan). Alias: --size.
-    #[arg(long, visible_alias = "size")]
+    /// Tamaño: xs (256 MB), s (512 MB) o m (1024 MB), lo que deje el plan (o los MB). Un servicio ligado a
+    /// un extra pagado tiene el tamaño del extra: Core lo rechaza con deploy.addon_size_fixed.
+    #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_service_size)]
+    pub size: Option<u32>,
+    /// Memoria en MB (256, 512 o 1024). Igual que --size; los dos a la vez tienen que coincidir.
+    #[arg(long)]
     pub memory: Option<u32>,
     /// Ruta del healthcheck; "" lo quita.
     #[arg(long)]
@@ -658,10 +668,10 @@ pub enum ServiceCommand {
     },
     /// Crea el servicio de deploy de una app, como el panel: subdominio con el sufijo de la organización,
     /// imagen con el nombre del repo, y el workflow con el secreto del registry instalados en el repo.
-    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --memory 512 --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n  fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag\n\nPor defecto: puerto 3000, memoria 256 MB (el máximo de Free y Starter), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
+    #[command(after_help = "Ejemplos:\n  fdt service create tienda-web --repo acme/tienda-web --project tienda --if-not-exists --json\n  fdt service create tienda-web --repo acme/tienda-web --port 8080 --size s --workflow-mode pull_request\n  fdt service create --repo acme/tienda-web --dry-run     # Core elige el subdominio\n  fdt service create --repo acme/tienda-web -p tienda --environment dev --name tienda-web-dev --branch develop --if-not-exists\n  fdt service create --repo acme/tienda-web -p tienda --environment production --name tienda-web-prod --trigger tag\n\nPor defecto: puerto 3000, tamaño xs (256 MB), la rama por defecto del repo y\n--workflow-mode commit (commit directo del workflow en la rama: dispara el primer build, así que sube el\nDockerfile antes, y luego haz git pull).\n\nEnvironment (--environment, FDT_ENVIRONMENT o el de .fdt.toml; si no, el de por defecto del proyecto):\n  · La app no tiene servicio: crea el primero en ese environment (POST …/apps/{app}/deploy/configure).\n  · La app ya tiene servicio y pasas --name y un environment: crea OTRO servicio de la app ahí\n    (POST …/apps/{app}/deploy/services). Hereda del primero el Dockerfile, la imagen, el secreto del\n    registry, el workflow_mode y, si no los pasas, el puerto y la memoria. No lanza deploy: luego fdt deploy.\n  · La app ya tiene servicio y falta --name o el environment: falla con fdt.service_exists.\n    --first-deploy build|image:<tag> lo despliega al crearlo.\n  · --if-not-exists devuelve el servicio de la app que encaje con el environment y --name que pases (si\n    no pasas ninguno, el único que tenga); si no hay ninguno, crea según lo anterior; si hay varios, exit 2.")]
     Create(Box<ServiceCreate>),
     /// Cambia ajustes (nombre, rama, trigger, puerto, memoria, healthcheck, build).
-    #[command(after_help = "Ejemplos:\n  fdt service update tienda-web --memory 512\n  fdt service update tienda-web-prod --trigger tag   # solo despliega versiones (fdt deploy <versión>)")]
+    #[command(after_help = "Ejemplos:\n  fdt service update tienda-web --size s\n  fdt service update tienda-web-prod --trigger tag   # solo despliega versiones (fdt deploy <versión>)")]
     Update(ServiceUpdate),
     /// Mueve el servicio a otro environment de su proyecto. No cambia su URL, variables ni deploys.
     #[command(after_help = "Ejemplos:\n  fdt service move tienda-web-dev --to dev\n  fdt service move -s tienda-web --to staging --dry-run")]
@@ -858,6 +868,12 @@ pub enum DbCommand {
         /// Usuario (por defecto igual que --db-name).
         #[arg(long)]
         db_user: Option<String>,
+        /// Tamaño: xs (256 MB · 1 GB de disco), s (512 MB · 5 GB), m (1 GB · 10 GB) o l (1 GB · 20 GB). Sin
+        /// él, la base del plan mientras quepa y, si no, el primer extra libre. Antes de crear dice si sale
+        /// incluida en el plan, si usa un extra ya pagado o qué extra hace falta (con su precio); en ese caso
+        /// no crea nada y sale con 6: el extra se compra en el panel.
+        #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_database_size)]
+        size: Option<String>,
         /// La pone en este proyecto (con --environment, el de .fdt.toml si no se pasa).
         #[arg(long, short = 'p')]
         project: Option<String>,
@@ -1047,7 +1063,7 @@ pub enum BackupsCommand {
 
 #[derive(Subcommand)]
 pub enum AddonsCommand {
-    /// Extras de pago de la organización: cupo del plan frente a las unidades extra, y el recurso que ocupa cada una.
+    /// Extras de pago de la organización: cupo del plan frente a las unidades extra, el recurso que ocupa cada una y qué costaría ahora cada tamaño (--size).
     List,
 }
 
@@ -1314,8 +1330,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Db { command } => match command {
             DbCommand::List { project: p } => db::list(&ctx, p).await,
             DbCommand::Show { db: d } => db::show(&ctx, d).await,
-            DbCommand::Create { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run } => {
-                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run }).await
+            DbCommand::Create { name, engine, db_name, db_user, size, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run } => {
+                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, size, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run }).await
             }
             DbCommand::Delete { db: d, confirm, dry_run } => db::delete(&ctx, d, confirm, dry_run).await,
             DbCommand::Url { db: d, reveal, public } => db::url(&ctx, d, public, reveal).await,

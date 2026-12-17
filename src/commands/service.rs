@@ -8,7 +8,7 @@ use crate::envfile;
 use crate::environments as envs;
 use crate::failure::{Failure, Kind, fail};
 use crate::output::{fields, path, s, when};
-use crate::{resolve, ui};
+use crate::{resolve, sizes, ui};
 use anyhow::{Context as _, Result};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -234,9 +234,12 @@ fn check_memory(memory: u32, options: &[u64]) -> Result<()> {
     let list = options.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
     let mut f = Failure::new(
         Kind::Quota,
-        format!("El plan de la organización no permite {memory} MB por servicio: elige {list} (--memory)."),
+        format!("El plan de la organización no permite {memory} MB por servicio: elige {list} (--size o --memory)."),
     )
-    .hint(format!("--memory {} · fdt org usage (y sube de plan en el panel)", options[0]))
+    .hint(format!(
+        "--size {} · o compra un extra de ese tamaño en el panel (Plan y facturación) o sube de plan; fdt addons list",
+        crate::sizes::service_code(options[0] as u32).map_or_else(|| options[0].to_string(), |c| crate::sizes::letter(c).to_lowercase())
+    ))
     .details(json!({"memory_mb": memory, "service_memory_mb_options": options}));
     f.scope = Some("quota.deploy.service_memory".into());
     Err(f.into())
@@ -410,6 +413,7 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         return Err(fail(Kind::Usage, "--port tiene que estar entre 1 y 65535."));
     }
     let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let memory = sizes::service_memory(a.memory, a.size)?;
     let (api, org) = super::org_api(ctx).await?;
     let app = match (&a.repo, &a.app) {
         (Some(q), _) | (None, Some(q)) => resolve::app(&resolve::apps(&api, &org.id).await?, q)?,
@@ -463,8 +467,27 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         return Err(f.into());
     }
     let options = memory_options(&meta);
-    if !another || a.memory.is_some() {
-        check_memory(a.memory.unwrap_or(256), &options)?;
+    // The size the new service gets: the one asked for, 256 MB for the first
+    // service of the app, the first service's for another one.
+    let size_mb = memory.or_else(|| match another {
+        false => Some(256),
+        true => existing.first().and_then(|v| v["memory_mb"].as_u64()).and_then(|m| u32::try_from(m).ok()),
+    });
+    let estimate = match size_mb {
+        Some(m) => sizes::service_estimate(&api, &org.id, m).await,
+        None => None,
+    };
+    match &estimate {
+        // Core reports the extras: what it will do with this size, before
+        // sending anything. fdt never buys one.
+        Some(e) => {
+            ui::info(&e.line());
+            if let Some(f) = e.failure() {
+                return Err(f.into());
+            }
+        }
+        None if !another || memory.is_some() => check_memory(memory.unwrap_or(256), &options)?,
+        None => {}
     }
     let sub = subdomain_info(&api, &org.id).await;
     // Without the suffix (the read failed) Core makes the last check.
@@ -512,12 +535,12 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
         json!({"environment_id": environment.as_ref().map(resolve::id), "name": name, "auto_deploy": !a.no_auto_deploy})
     } else {
         json!({
-            "port": a.port.unwrap_or(3000), "memory_mb": a.memory.unwrap_or(256), "auto_deploy": !a.no_auto_deploy,
+            "port": a.port.unwrap_or(3000), "memory_mb": memory.unwrap_or(256), "auto_deploy": !a.no_auto_deploy,
             "workflow_mode": a.workflow_mode,
         })
     };
     if another {
-        for (key, value) in [("port", a.port.map(|p| json!(p))), ("memory_mb", a.memory.map(|m| json!(m)))] {
+        for (key, value) in [("port", a.port.map(|p| json!(p))), ("memory_mb", memory.map(|m| json!(m)))] {
             if let Some(v) = value {
                 body[key] = v;
             }
@@ -585,14 +608,14 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
             )),
             _ => ui::info("URL: no se pudo leer el sufijo de la organización (GET …/deploy/subdomain); Core la dirá al crear."),
         }
-        if another && a.memory.is_none() {
+        if another && memory.is_none() {
             ui::info("Memoria y puerto: los del primer servicio de la app.");
         } else if options.is_empty() {
-            ui::info(&format!("Memoria: {} MB (la API no dijo qué tamaños deja el plan).", a.memory.unwrap_or(256)));
+            ui::info(&format!("Memoria: {} MB (la API no dijo qué tamaños deja el plan).", memory.unwrap_or(256)));
         } else {
             ui::info(&format!(
                 "Memoria: {} MB (el plan deja {} MB).",
-                a.memory.unwrap_or(256),
+                memory.unwrap_or(256),
                 options.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
             ));
         }
@@ -614,7 +637,7 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
             Some(shown),
             json!({
                 "url": url, "url_certain": certain, "service_memory_mb_options": options, "repo": repo,
-                "additional": another, "environment": environment,
+                "additional": another, "environment": environment, "size": estimate.as_ref().map(sizes::Estimate::json),
             }),
         );
     }
@@ -652,6 +675,9 @@ pub async fn create(ctx: &Ctx, a: ServiceCreate) -> Result<()> {
     }
     out["created"] = json!(true);
     out["additional"] = json!(another);
+    if let Some(e) = &estimate {
+        out["size"] = e.json();
+    }
     ctx.out.print(&out, || detail(service))
 }
 
@@ -740,7 +766,7 @@ pub async fn update(ctx: &Ctx, a: ServiceUpdate) -> Result<()> {
     if let Some(v) = a.port {
         put("port", json!(v));
     }
-    if let Some(v) = a.memory {
+    if let Some(v) = sizes::service_memory(a.memory, a.size)? {
         let (_, meta) = resolve::services_with_meta(&api, &org.id).await?;
         check_memory(v, &memory_options(&meta))?;
         put("memory_mb", json!(v));

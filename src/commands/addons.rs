@@ -1,14 +1,18 @@
 //! `fdt addons list`: the paid extras ("Servicios extra", add-ons) of an
 //! organization, read from Core's `GET …/usage` (`deploy_addons`, Core 1.94.0).
 //!
-//! Only the read side is here. Buying, cancelling and resizing extras, and the
-//! price catalogue, live in payments, which the public gateway does not expose
-//! to `fdt_` tokens (it needs the server's API key and the owner's Accounts
-//! JWT), so the CLI cannot reach them yet.
+//! It also lists the sizes a new service or database can have and what each
+//! one would cost now (included, a paid extra already free, or its price),
+//! from `GET …/deploy/limits` and the catalog (`GET …/addons/catalog`).
+//!
+//! Only the read side is here. Buying, cancelling and resizing extras live in
+//! payments, which the public gateway does not expose to `fdt_` tokens (it
+//! needs the owner's Accounts JWT), so they are done in the panel.
 
 use crate::api::enc;
 use crate::context::Ctx;
 use crate::output::{fields, s, when};
+use crate::sizes::{self, Estimate};
 use crate::ui;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -123,6 +127,18 @@ pub fn render(addons: &Value) -> String {
     format!("{summary}\n\n{}", ui::table(&["unidad", "tipo", "tamaño", "estado", "termina", "recurso"], &rows))
 }
 
+/// The sizes of a new service or database and what each would cost now.
+pub fn render_sizes(sizes: &[Estimate]) -> String {
+    let rows: Vec<Vec<String>> = sizes
+        .iter()
+        .map(|e| {
+            let kind = if e.kind == "database" { "base" } else { "servicio" };
+            vec![kind.to_owned(), e.label(), e.summary()]
+        })
+        .collect();
+    format!("Para un servicio o una base nuevos (--size):\n{}", ui::table(&["tipo", "tamaño", "ahora"], &rows))
+}
+
 pub async fn list(ctx: &Ctx) -> Result<()> {
     let api = ctx.api()?;
     let org = ctx.org(&api).await?;
@@ -135,10 +151,16 @@ pub async fn list(ctx: &Ctx) -> Result<()> {
             "Core no informa de extras de pago (necesita Core 1.94.0 o posterior y un payments con extras).".to_owned()
         });
     }
+    let limits = sizes::read_limits(&api, &org.id).await;
+    let estimates = if limits["addons"].is_object() { sizes::all(&limits, &sizes::read_catalog(&api, &org.id).await) } else { Vec::new() };
     let mut data = addons.clone();
     data["reported"] = json!(true);
     data["units"] = Value::Array(flat_units(addons));
-    ctx.out.print(&data, || render(addons))
+    data["sizes"] = Value::Array(estimates.iter().map(Estimate::json).collect());
+    ctx.out.print(&data, || {
+        let text = render(addons);
+        if estimates.is_empty() { text } else { format!("{text}\n\n{}", render_sizes(&estimates)) }
+    })
 }
 
 #[cfg(test)]
@@ -201,5 +223,13 @@ mod tests {
     fn databases_show_their_disk() {
         let size = json!({"code": "db_s", "memory_mb": 512, "cpu_millis": 0, "storage_mb": 5120});
         assert_eq!(size_label("databases", &size), "db_s · 512 MB · disco 5 GB");
+    }
+
+    #[test]
+    fn sizes_read_as_a_table_with_what_each_costs_now() {
+        let limits = json!({"plan_slug": "starter", "addons": sample()});
+        let text = render_sizes(&sizes::all(&limits, &sizes::Catalog::Failed));
+        assert!(text.contains("--size") && text.contains("S (512 MB)"), "{text}");
+        assert!(text.contains("XS (256 MB · 1 GB de disco)") && text.contains("precio en el panel"), "{text}");
     }
 }

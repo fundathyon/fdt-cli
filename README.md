@@ -296,6 +296,7 @@ fdt deploy web-prod v1.4.0                           # o con el servicio: -s web
 | `fdt link` · `unlink` | Ata la carpeta a org/proyecto/environment/servicio en `.fdt.toml` |
 | `fdt context` · `status` · `doctor` | Contexto local, resumen con servicios y bases, diagnóstico de la instalación |
 | `fdt org list\|show\|usage\|members` | Organizaciones, detalle, consumo frente al plan, miembros |
+| `fdt addons list` | Servicios extra (add-ons de pago): cupo del plan frente a las unidades extra y, de cada unidad, tamaño, estado (`active`, `canceling` con su fecha de fin, sin pagar) y el servicio o base que la ocupa. Lee `deploy_addons` de `GET …/usage` (Core 1.92.0); con un Core anterior lo dice. `--json` añade `units` (lista plana) y `reported`. `fdt org usage` suma «Servicios del plan», «Servicios extra», «Bases del plan» y «Bases extra» |
 | `fdt project list\|show\|create\|rename\|delete` | Proyectos (`rename` cambia nombre y/o `--description`) |
 | `fdt environment list\|create\|rename\|set-default\|delete` | Environments de un proyecto (`-p` o el de `.fdt.toml`); `delete` exige `--confirm <nombre>` y acepta `--new-default <env>` |
 | `fdt service list\|show\|create\|update\|delete` | Servicios de deploy (un servicio pausado se avisa: su URL responde 502), con su `trigger` y `current_version`. `create --name --environment` crea otro servicio de una app que ya tiene; `create\|update --trigger branch\|tag`. `delete` avisa de lo que queda en el repo de GitHub (workflow y secreto) y cómo quitarlo |
@@ -456,6 +457,11 @@ el mismo `name:` en su `SKILL.md`; esas las salta con un aviso (y en
 | `NO_COLOR` | Sin colores |
 
 ## Lo que todavía no hay
+
+Comprar, cancelar, cambiar de tamaño y ver los precios de los extras de pago
+(`fdt addons buy|cancel|resize|catalog`) tampoco están: esas operaciones son de
+payments, que pide la clave del servidor y la sesión del owner, y el gateway
+público no lo expone a los tokens `fdt_`. Se hacen en el panel (Facturación).
 
 Core aún no tiene rutas para: logs en vivo (`logs -f`; el gateway tampoco
 deja pasar streaming), descargar un backup o restaurarlo en otra base, activar

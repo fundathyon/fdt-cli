@@ -1,6 +1,6 @@
 //! The `fdt` command tree and its dispatch.
 
-use crate::commands::{self, backups, db, deploy, domains, env, environment, misc, org, project, service, session, versions};
+use crate::commands::{self, addons, backups, db, deploy, domains, env, environment, misc, org, project, service, session, versions};
 use crate::context::Ctx;
 use crate::failure;
 use crate::ui;
@@ -331,6 +331,12 @@ pub enum Command {
     Domains {
         #[command(subcommand)]
         command: DomainsCommand,
+    },
+    /// Servicios extra (add-ons de pago): los que tiene la organización y qué recurso ocupa cada unidad.
+    #[command(after_help = "Leer vale con cualquier token. Comprar, cancelar, cambiar de tamaño y ver los precios de los extras\nse hace por ahora en el panel (Facturación): payments pide la sesión del owner y el gateway público\nno lo expone a los tokens del CLI.\n\nEjemplos:\n  fdt addons list\n  fdt addons list --json | jq '.units[] | select(.held_by == null)'   # unidades libres")]
+    Addons {
+        #[command(subcommand)]
+        command: AddonsCommand,
     },
     /// Llamada cruda y autenticada a la API, como `gh api`. {org}, {project}, {environment} y {service} se reemplazan por el contexto.
     #[command(after_help = "Con un error HTTP stdout queda vacío: el error va por stderr (en JSON con --json o sin terminal), con el cuerpo de la respuesta en error.details.body.\n{environment} es el environment en uso (--environment, FDT_ENVIRONMENT, .fdt.toml) o el de por defecto del proyecto.\n\nEjemplos:\n  fdt api GET /organizations/{org}/apps\n  fdt api GET /projects/{project}/environments\n  fdt api PATCH /organizations/{org}/deploy/services/{service} --data '{\"name\":\"API\"}'\n  fdt api POST /organizations/{org}/projects --input body.json")]
@@ -1040,6 +1046,12 @@ pub enum BackupsCommand {
 }
 
 #[derive(Subcommand)]
+pub enum AddonsCommand {
+    /// Extras de pago de la organización: cupo del plan frente a las unidades extra, y el recurso que ocupa cada una.
+    List,
+}
+
+#[derive(Subcommand)]
 pub enum DomainsCommand {
     /// Dominios de la organización con su estado y rutas, y el cupo del plan (used/limit).
     List,
@@ -1341,6 +1353,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             DomainsCommand::Verify { domain, wait, timeout } => domains::verify(&ctx, domain, wait, timeout).await,
             DomainsCommand::Remove { domain, confirm, dry_run } => domains::remove(&ctx, domain, confirm, dry_run).await,
+        },
+        Command::Addons { command } => match command {
+            AddonsCommand::List => addons::list(&ctx).await,
         },
         Command::Api { method, path, data, input, query } => misc::api(&ctx, method, path, data, input, query).await,
         Command::Completions { shell } => {

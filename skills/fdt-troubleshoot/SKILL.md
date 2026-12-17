@@ -2,7 +2,7 @@
 name: fdt-troubleshoot
 description: Diagnostica un deploy que falló o un servicio caído en Foundathyon con `fdt`: `service diagnose`, `deploys`, logs de los jobs del build en GitHub Actions y `logs` de ejecución. Incluye árbol de decisión por código de salida y `error.scope` (también `quota.*`, `cli.*`, dominios propios y backups). Actívala cuando `fdt deploy --wait` salga con 7 u 8, un servicio no levante, se quede en awaiting_first_deploy, devuelva 5xx, un push no despliegue uno de los servicios de la app (environments), una versión (tag) no aparezca o no se pueda desplegar, un deploy se quede en cola, o la persona pregunte "por qué no despliega" o "por qué está caído".
 metadata:
-  version: "0.10.0"
+  version: "0.11.0"
   owner: fundathyon
 ---
 
@@ -51,7 +51,7 @@ incorrectos), `routing`. `error_code: internal` es de la plataforma, no del repo
 Causas típicas en `health_check`/`starting`: puerto distinto al de
 `fdt service show tienda-web` (`fdt service update tienda-web --port N`), falta una
 variable (`fdt env list -s tienda-web --json`), la app escucha en `127.0.0.1`
-en vez de `0.0.0.0`, memoria corta (`--memory 1024`).
+en vez de `0.0.0.0`, memoria corta (`fdt service update tienda-web --size m`, si el plan o un extra lo permite).
 
 Tras corregir: `fdt deploy tienda-web --wait --timeout 15m --json` (o `fdt redeploy tienda-web --wait`
 si solo cambiaron variables y la imagen es buena). **Un intento por causa
@@ -78,10 +78,11 @@ una imagen que funcionaba), `fdt service resume tienda-web --wait` (si `status` 
 
 | scope | Qué es | Qué hacer |
 |---|---|---|
-| `quota.deploy.services` | tope de servicios | informa; no borres servicios para hacer sitio |
-| `quota.deploy.memory` | memoria total del plan | baja `--memory` de otro servicio solo si la persona lo decide |
-| `quota.deploy.service_memory` | memoria máxima por servicio | usa un valor menor |
-| `quota.deploy.databases` | tope de bases | informa |
+| `quota.deploy.services` | tope de servicios, o sin cupo para el `--size` pedido (`details.size`, `details.suggested_addon_code`) | informa; ofrece comprar el extra en el panel (lo hace el owner) o subir de plan; no compres ni borres servicios para hacer sitio |
+| `quota.deploy.memory` | memoria total del plan | informa: un extra o subir de plan; baja el `--size` de otro servicio solo si la persona lo decide |
+| `quota.deploy.service_memory` | memoria máxima por servicio | usa un `--size` menor, o informa del extra o de subir de plan |
+| `quota.deploy.databases` | tope de bases, o sin cupo para el `--size` pedido | informa; extra en el panel (lo hace el owner) o subir de plan |
+| `deploy.addon_size_fixed` | el servicio ocupa un extra de pago y su tamaño es el del extra | informa: el tamaño se cambia en el panel (Plan y facturación → extras); `fdt addons list` |
 | `quota.custom_domains_exceeded` | dominios propios: el plan no los incluye (Free) o están todos usados (Starter 1, Pro 5) | informa `used`/`limit` (`error.details.meta`); no borres dominios para hacer sitio |
 | `quota.deploy.db_backup_interval`, `quota.deploy.db_backup_copies` | backups programados fuera del plan | `fdt db backups policy <base>` muestra los límites; usa valores dentro |
 | `deploy.domain_taken` | el dominio ya está en Foundathyon (otra organización, o esta: `--if-not-exists`) | si es de la persona en otra organización, que lo quite allí |

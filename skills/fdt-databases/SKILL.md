@@ -2,7 +2,7 @@
 name: fdt-databases
 description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente; también backups (manuales, programados, restaurar) y la papelera de bases borradas. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, migraciones contra la base de producción, un backup o respaldo, restaurar datos, recuperar una base borrada, o renombrar una base o pasarla a otro environment del proyecto. Explica URL interna vs pública.
 metadata:
-  version: "0.6.0"
+  version: "0.7.0"
   owner: fundathyon
 ---
 
@@ -56,6 +56,16 @@ fdt env set MONGO_URL --from-db tienda-mongo -s tienda-web    # el nombre que le
 - Sin cupo (`used >= limit`, o exit 6 `quota.deploy.databases`): no crees.
   Ofrece reutilizar una base existente (`fdt db list --json`, `fdt db link`)
   o que la persona suba de plan en el panel.
+- Tamaño: `--size xs|s|m|l` (256 MB y 1 GB de disco, 512 MB y 5 GB, 1 GB y
+  10 GB, 1 GB y 20 GB). Antes de crear, `fdt` escribe en stderr una línea:
+  «incluido en tu plan», «usa un extra ya pagado (db_s, 1 libre)» o «no hay
+  cupo: necesitas un extra S (db_s, precio)». Solo en el último caso no crea
+  nada y sale con 6 `quota.deploy.databases` (`details.size`,
+  `details.suggested_addon_code` con `--json`). No compres nada: dile a la
+  persona el tamaño y el precio de la línea, que el extra se compra en el
+  panel (Plan y facturación, solo el owner), que puede subir de plan o elegir
+  otro tamaño (`fdt addons list` los muestra con su coste), y para. Sin
+  `--size`, la base del plan.
 
 ## Environments
 

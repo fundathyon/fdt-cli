@@ -2,7 +2,7 @@
 name: fdt-org
 description: La organización de Foundathyon con `fdt`: plan, consumo y cuotas (`fdt org usage`), miembros, y tokens para agentes y CI (`fdt token`). Actívala cuando la persona pregunte cuánto lleva usado, qué incluye su plan, por qué algo falla con `quota.*` o exit 6, quién está en la organización, o pida un token para GitHub Actions, otro agente o un script.
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   owner: fundathyon
 ---
 
@@ -45,7 +45,7 @@ repositorio»; con un Core anterior no aparecen.
 ### Servicios extra (add-ons de pago)
 
 ```sh
-fdt addons list --json   # cupo del plan, unidades extra y el recurso que ocupa cada una
+fdt addons list --json   # cupo del plan, unidades extra, el recurso que ocupa cada una y `sizes`
 ```
 
 Los extras suman al cupo del plan (servicios y bases). `fdt addons list`
@@ -56,12 +56,18 @@ y `fdt org usage` los separan: `deploy_addons.plan` es el cupo del plan solo, y
 pagada) y `held_by` (el servicio o base que la ocupa; `null` si está libre).
 `covered: false` quiere decir que un cobro falló y los extras ya no suman.
 Con un Core anterior a 1.94.0 `fdt addons list` sale con `reported: false`.
+Debajo de las unidades, una tabla con cada tamaño (`--size` de
+`fdt service create` y `fdt db create`) y lo que costaría crear uno ahora
+(`sizes` en `--json`, con `status`: `included`, `prepaid`, `needs_addon`,
+`not_sold` o `no_addons`, y `price`). Al crear con `--size`, `fdt` ya escribe
+esa misma línea antes de enviar nada: no hace falta mirar `addons list` antes.
 
 `fdt` solo **lee** los extras. Comprar, cancelar, cambiar de tamaño y ver los
 precios se hace en el panel (Facturación, solo el owner): no ofrezcas ni
 intentes comprarlos con `fdt api`, que no llega a payments. Si un
 `quota.deploy.services` o `quota.deploy.databases` trae `suggested_addon_code`
-en `error.details.meta`, díselo a la persona: es el extra que resolvería el
+en `error.details.meta` (o `details.suggested_addon_code` si falló un `--size`),
+díselo a la persona con el precio de la línea: es el extra que resolvería el
 límite.
 
 Las cuotas son de la organización: los servicios y bases de todos los
@@ -76,8 +82,8 @@ Al responder "¿cuánto llevo?" resume solo lo que la persona usa (lo que tiene
 1. `fdt org usage --json` y busca el contador con `used >= limit`.
 2. Explica cuál es, en números, y qué lo consume (`fdt status --json`,
    `fdt db list --json`; las apps de Accounts se ven en el panel).
-3. Para ahí. Las salidas son de la persona: subir de plan en el panel de
-   Foundathyon o liberar algo que ya no use.
+3. Para ahí. Las salidas son de la persona: comprar un extra o subir de plan
+   en el panel de Foundathyon (solo el owner), o liberar algo que ya no use.
    **Nunca** borres, pauses ni reduzcas memoria de nada para hacer sitio sin
    que lo pida con el nombre exacto del recurso.
 

@@ -868,6 +868,12 @@ pub enum DbCommand {
         /// Usuario (por defecto igual que --db-name).
         #[arg(long)]
         db_user: Option<String>,
+        /// Tamaño: xs (256 MB · 1 GB de disco), s (512 MB · 5 GB), m (1 GB · 10 GB) o l (1 GB · 20 GB). Sin
+        /// él, la base del plan mientras quepa y, si no, el primer extra libre. Antes de crear dice si sale
+        /// incluida en el plan, si usa un extra ya pagado o qué extra hace falta (con su precio); en ese caso
+        /// no crea nada y sale con 6: el extra se compra en el panel.
+        #[arg(long, value_name = "TAMAÑO", value_parser = crate::sizes::parse_database_size)]
+        size: Option<String>,
         /// La pone en este proyecto (con --environment, el de .fdt.toml si no se pasa).
         #[arg(long, short = 'p')]
         project: Option<String>,
@@ -1324,8 +1330,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Db { command } => match command {
             DbCommand::List { project: p } => db::list(&ctx, p).await,
             DbCommand::Show { db: d } => db::show(&ctx, d).await,
-            DbCommand::Create { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run } => {
-                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run }).await
+            DbCommand::Create { name, engine, db_name, db_user, size, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run } => {
+                db::create(&ctx, db::CreateArgs { name, engine, db_name, db_user, size, project: p, if_not_exists, backups_every, backup_copies, wait, timeout, dry_run }).await
             }
             DbCommand::Delete { db: d, confirm, dry_run } => db::delete(&ctx, d, confirm, dry_run).await,
             DbCommand::Url { db: d, reveal, public } => db::url(&ctx, d, public, reveal).await,

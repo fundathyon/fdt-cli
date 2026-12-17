@@ -3858,3 +3858,77 @@ async fn service_create_refuses_size_and_memory_that_disagree() {
     let bad = env.run(&["service", "create", "web", "--repo", "acme/web", "--size", "xl"]).await;
     assert_eq!(bad.code, 2, "{}", bad.stderr);
 }
+
+async fn env_for_db_create(limits: Value) -> Env {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .respond_with(ok(json!({"databases": [], "engines": ["postgres"], "used": 0, "limit": 1, "limits": limits})))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/addons/catalog")))
+        .respond_with(ok(addons_catalog()))
+        .mount(&env.server)
+        .await;
+    env
+}
+
+#[tokio::test]
+async fn db_create_with_room_is_the_plan_database_and_sends_no_addon_code() {
+    let env = env_for_db_create(size_limits(0, 0)).await;
+    let run = env.run(&["db", "create", "cache", "--size", "xs", "--dry-run"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let plan = run.json();
+    assert!(plan["body"].get("addon_code").is_none(), "{}", run.stdout);
+    assert_eq!(plan["size"]["status"], "included");
+    assert!(run.stderr.contains("Base XS (256 MB · 1 GB de disco): incluido en tu plan."), "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn db_create_with_another_size_asks_for_that_extra_and_refuses_without_one() {
+    let env = env_for_db_create(size_limits(0, 0)).await;
+    let run = env.run(&["db", "create", "cache", "--size", "m"]).await;
+    assert_eq!(run.code, 6, "{}", run.stderr);
+    let e = run.error();
+    assert_eq!(e["scope"], "quota.deploy.databases");
+    assert_eq!(e["details"]["size"]["addon_code"], "db_m");
+    assert_eq!(e["details"]["size"]["price"]["text"], "$60/año");
+    assert!(run.stderr.contains("no hay cupo: necesitas un extra M (db_m, $60/año)"), "{}", run.stderr);
+    let requests = env.server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.method.as_str() == "GET"), "fdt never buys nor creates");
+}
+
+#[tokio::test]
+async fn db_create_sends_the_addon_code_of_a_free_paid_extra() {
+    let mut limits = size_limits(0, 1);
+    limits["addons"]["databases"] = json!({"total": 1, "used": 0, "free": 1, "unpaid": 0, "by_size": [{"code": "db_s",
+        "units": [{"id": "adu_db", "status": "active", "usable": true, "held_by": null}]}]});
+    let env = env_for_db_create(limits).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .and(body_json(json!({"engine": "postgres", "name": "cache", "addon_code": "db_s"})))
+        .respond_with(ok(json!({"id": DB, "name": "cache", "status": "provisioning"})))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    let run = env.run(&["db", "create", "cache", "--size", "s"]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.json()["size"]["status"], "prepaid");
+    assert!(run.stderr.contains("usa un extra ya pagado (db_s, 1 libre)"), "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn db_create_with_a_core_without_extras_keeps_the_plan_size_only() {
+    let env = Env::new().await.with_org().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/organizations/{ORG}/deploy/databases")))
+        .respond_with(ok(json!({"databases": [], "engines": ["postgres"]})))
+        .mount(&env.server)
+        .await;
+    let plain = env.run(&["db", "create", "cache", "--size", "xs", "--dry-run"]).await;
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert!(plain.json()["size"].is_null());
+    let bigger = env.run(&["db", "create", "cache", "--size", "l", "--dry-run"]).await;
+    assert_eq!(bigger.code, 2, "{}", bigger.stderr);
+}

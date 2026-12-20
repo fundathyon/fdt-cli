@@ -5,6 +5,10 @@ al publicar el tag; aquí queda lo que cambia para quien usa el CLI.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-19
+
+- `fdt db create --engine mongo --size xs` sale con 2 antes de enviar nada cuando XS sería un extra de pago: «MongoDB necesita al menos el tamaño S: el extra XS no admite MongoDB.» con la pista `--size s` (Core 1.103.0 lo rechaza con 409 `deploy.addon_engine_not_supported`, que también tiene ya pista en español). La base Mongo incluida en el plan, sin extra, no se bloquea; skill `fdt-databases` (0.7.1) lo explica ([#42](https://github.com/fundathyon/fdt-cli/pull/42)).
+
 ## [0.6.0] - 2026-12-17
 
 - Tamaño al crear: `fdt service create --size xs|s|m` (256, 512 o 1024 MB; sigue aceptando los MB, y `--memory` sigue valiendo pero si van los dos tienen que coincidir o sale con 2) y `fdt db create --size xs|s|m|l` (la base del plan mientras quepa; otro tamaño, o sin cupo, un extra de ese código con `addon_code`). Antes de enviar nada dicen en una línea qué hará Core con ese tamaño, con `addons` de `GET …/deploy/limits` y los precios del catálogo (`GET …/addons/catalog`, nunca fijos en el CLI): «incluido en tu plan», «usa un extra ya pagado» o «no hay cupo: necesitas un extra S (svc_s, $24/año)» (en Free se pagan por año por adelantado; en Starter y Pro, por mes). En el último caso no crean nada y salen con 6 (`quota.deploy.services` o `quota.deploy.databases`): `fdt` no compra extras, se compran en el panel (Plan y facturación). Con `--json`, `size` en lo creado o en el `--dry-run` y `details.size` en el error. Con un Core sin extras, todo como antes. `fdt addons list` añade cada tamaño con lo que costaría uno nuevo ahora (`sizes` en `--json`). Los errores `quota.deploy.services|databases|memory|service_memory` dicen que se puede comprar un extra además de subir de plan (en 0.6.0 solo decían subir de plan) y nombran el tamaño si Core manda `suggested_addon_code`; `deploy.addon_size_fixed` explica que un servicio sobre un extra cambia de tamaño en el panel ([#40](https://github.com/fundathyon/fdt-cli/pull/40)).

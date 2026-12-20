@@ -148,6 +148,7 @@ pub async fn create(ctx: &Ctx, a: CreateArgs) -> Result<()> {
     if data.is_none() {
         check_engine(&a.engine, &view)?;
         estimate = database_estimate(&api, &org.id, &view["limits"], a.size.as_deref()).await;
+        check_mongo_size(&a.engine, estimate.as_ref())?;
         if let Some(e) = &estimate {
             // What Core will do with this size, before sending anything. fdt never buys an extra.
             if e.status != sizes::Status::NoAddons {
@@ -240,6 +241,20 @@ async fn database_estimate(api: &Api, org: &str, limits: &Value, size: Option<&s
         return Some(estimate);
     }
     sizes::database(limits, &sizes::read_catalog(api, org).await, size)
+}
+
+/// MongoDB does not run on the paid XS add-on (Core: `deploy.addon_engine_not_supported`).
+/// Only an explicit `db_xs` add-on is refused: the plan's own database (sent without
+/// `addon_code`) is allowed whatever its size. Checked before the cost line so the
+/// user is never told to buy an extra that Core would reject.
+fn check_mongo_size(engine: &str, estimate: Option<&sizes::Estimate>) -> Result<()> {
+    if engine != "mongo" || estimate.and_then(|e| e.addon_code.as_deref()) != Some("db_xs") {
+        return Ok(());
+    }
+    Err(Failure::new(Kind::Usage, "MongoDB necesita al menos el tamaño S: el extra XS no admite MongoDB.")
+        .hint("--size s")
+        .details(json!({"engine": "mongo", "addon_code": "db_xs", "suggested_addon_code": "db_s"}))
+        .into())
 }
 
 /// The engines the org can create (`engines` of `GET …/deploy/databases`,
@@ -521,5 +536,36 @@ mod tests {
         assert!(super::check_engine("postgres", &view).is_ok());
         assert!(super::check_engine("mongo", &view).is_err());
         assert!(super::check_engine("mongo", &serde_json::json!({})).is_ok(), "no list: Core decides");
+    }
+
+    fn estimate(limits: &serde_json::Value, size: Option<&str>) -> Option<crate::sizes::Estimate> {
+        crate::sizes::database(limits, &crate::sizes::Catalog::Unread, size)
+    }
+
+    #[test]
+    fn mongo_on_the_xs_addon_is_refused_before_calling_the_api() {
+        // Plan database is db_s, so an explicit xs is a paid add-on.
+        let limits = serde_json::json!({"database_plan": {"memory_mb": 512}, "addons": {"plan": {"databases": {"used": 0, "limit": 1}}}});
+        let e = estimate(&limits, Some("db_xs"));
+        let f = super::check_mongo_size("mongo", e.as_ref()).unwrap_err().downcast::<crate::failure::Failure>().unwrap();
+        assert_eq!(f.kind, crate::failure::Kind::Usage);
+        assert!(f.message.contains("al menos el tamaño S"), "{}", f.message);
+        assert_eq!(f.hint.as_deref(), Some("--size s"));
+        // Without add-on info from Core, an explicit xs is still an add-on code.
+        let e = estimate(&serde_json::json!({"database_plan": {"memory_mb": 512}}), Some("db_xs"));
+        assert!(super::check_mongo_size("mongo", e.as_ref()).is_err());
+    }
+
+    #[test]
+    fn mongo_checks_leave_other_paths_alone() {
+        let limits = serde_json::json!({"database_plan": {"memory_mb": 256}, "addons": {"plan": {"databases": {"used": 0, "limit": 1}}}});
+        // Plan-included XS (sent without addon_code) and no --size are allowed.
+        assert!(super::check_mongo_size("mongo", estimate(&limits, Some("db_xs")).as_ref()).is_ok());
+        assert!(super::check_mongo_size("mongo", estimate(&limits, None).as_ref()).is_ok());
+        // Another size on mongo, and xs on postgres, are allowed.
+        assert!(super::check_mongo_size("mongo", estimate(&limits, Some("db_s")).as_ref()).is_ok());
+        let no_plan = serde_json::json!({"addons": {"plan": {"databases": {"used": 1, "limit": 1}}}});
+        assert!(super::check_mongo_size("postgres", estimate(&no_plan, Some("db_xs")).as_ref()).is_ok());
+        assert!(super::check_mongo_size("mongo", None).is_ok());
     }
 }

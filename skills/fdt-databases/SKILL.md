@@ -2,7 +2,7 @@
 name: fdt-databases
 description: Crea una base de datos (Postgres o MongoDB) en Foundathyon con `fdt`, la liga a un proyecto y la conecta a un servicio con `fdt env set --from-db` sin que la contraseña pase por el contexto del agente; también backups (manuales, programados, restaurar) y la papelera de bases borradas. Actívala cuando la persona pida una base de datos, "conecta la app a Postgres/Mongo", DATABASE_URL o MONGO_URL, migraciones contra la base de producción, un backup o respaldo, restaurar datos, recuperar una base borrada, o renombrar una base o pasarla a otro environment del proyecto. Explica URL interna vs pública.
 metadata:
-  version: "0.7.0"
+  version: "0.7.1"
   owner: fundathyon
 ---
 
@@ -53,6 +53,10 @@ fdt env set MONGO_URL --from-db tienda-mongo -s tienda-web    # el nombre que le
 - `fdt db connect tienda-mongo` abre `mongosh` (necesita acceso público y
   terminal: pídeselo a la persona).
 - `env set` redespliega el servicio si ya tiene imagen: avisa si es producción.
+- MongoDB no corre en el extra XS de pago: `--engine mongo --size xs` (cuando
+  XS no es la base del plan) sale con 2 antes de enviar nada y pide `--size s`;
+  Core lo rechaza igual con 409 `deploy.addon_engine_not_supported`. La base
+  Mongo incluida en el plan (sin extra) sí puede ser XS.
 - Sin cupo (`used >= limit`, o exit 6 `quota.deploy.databases`): no crees.
   Ofrece reutilizar una base existente (`fdt db list --json`, `fdt db link`)
   o que la persona suba de plan en el panel.
